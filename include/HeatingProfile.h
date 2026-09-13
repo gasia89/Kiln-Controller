@@ -9,8 +9,8 @@ constexpr size_t kNameLength = 48;
 constexpr size_t kApplicationLength = 32;
 constexpr size_t kDescriptionLength = 128;
 constexpr size_t kSegmentNameLength = 40;
-constexpr float kMaximumTemperatureCelsius = 1372.0F;
-constexpr float kMaximumRampRateCelsiusPerHour = 1000.0F;
+constexpr float kMaximumTemperatureFahrenheit = 2501.6F;
+constexpr float kMaximumRampRateFahrenheitPerHour = 1800.0F;
 constexpr uint32_t kMaximumSoakMinutes = 7U * 24U * 60U;
 constexpr uint32_t kMaximumDurationSeconds = 30U * 24U * 60U * 60U;
 }
@@ -24,11 +24,11 @@ enum class HeatingSegmentType : uint8_t {
 struct HeatingSegment {
     char name[HeatingProfileLimits::kSegmentNameLength] = {};
     HeatingSegmentType type = HeatingSegmentType::Ramp;
-    float targetCelsius = 0.0F;
-    float rateCelsiusPerHour = 0.0F;
+    float targetFahrenheit = 32.0F;
+    float rateFahrenheitPerHour = 0.0F;
     uint32_t durationMinutes = 0;
 
-    float durationSeconds(float startingTemperatureCelsius) const;
+    float durationSeconds(float startingTemperatureFahrenheit) const;
 };
 
 enum class HeatingProfileValidationError : uint8_t {

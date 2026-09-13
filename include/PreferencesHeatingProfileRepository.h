@@ -6,7 +6,7 @@
 class PreferencesHeatingProfileRepository final : public IHeatingProfileRepository {
 public:
     static constexpr size_t kMaximumProfiles = 8;
-    static constexpr uint8_t kRecordVersion = 1;
+    static constexpr uint8_t kRecordVersion = 2;
 
     HeatingProfileRepositoryError list(HeatingProfile* profiles, size_t capacity, size_t& count) override;
     HeatingProfileRepositoryError load(uint32_t id, HeatingProfile& profile) override;

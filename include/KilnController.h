@@ -14,14 +14,14 @@ public:
     void begin();
     void update(uint32_t nowMs);
     void setMode(Mode mode);
-    void setTargetCelsius(float target);
+    void setTargetFahrenheit(float target);
     void setManualCoil(size_t coil, bool enabled, float powerPercent);
     bool startProfile(const HeatingProfile& profile, uint32_t nowMs);
     void pauseProfile(uint32_t nowMs);
     void resumeProfile(uint32_t nowMs);
     void stop();
     Mode mode() const;
-    float targetCelsius() const;
+    float targetFahrenheit() const;
     HeatingProfileRunState profileState() const;
     const HeatingProfileExecutor& profileExecutor() const;
     const TemperatureSample& sample(size_t index) const;
@@ -41,6 +41,6 @@ private:
     bool manualEnabled_[2] = {false, false};
     float manualPower_[2] = {0.0F, 0.0F};
     Mode mode_ = Mode::Manual;
-    float targetCelsius_ = 0.0F;
+    float targetFahrenheit_ = 32.0F;
     HeatingProfileExecutor profileExecutor_;
 };

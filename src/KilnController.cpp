@@ -1,4 +1,5 @@
 #include "KilnController.h"
+#include "DebugLog.h"
 
 KilnController::KilnController(IThermocoupleReader& reader, TimeProportionalSsr& coilOne, TimeProportionalSsr& coilTwo)
     : reader_(reader), coils_{&coilOne, &coilTwo} {}
@@ -16,8 +17,39 @@ void KilnController::begin() {
 }
 
 void KilnController::update(uint32_t nowMs) {
-    for (size_t index = 0; index < reader_.count() && index < 4; ++index) {
-        reader_.read(index, samples_[index]);
+    reader_.update(nowMs);
+
+    if (reader_.count() < 1) {
+        static uint32_t lastRetryMs = 0;
+        if (nowMs - lastRetryMs >= 5000) {
+            lastRetryMs = nowMs;
+            debugLog.println("KilnController: Retrying CT1780 sensor bus search...");
+            reader_.begin();
+        }
+    } else {
+        for (size_t index = 0; index < reader_.count() && index < 4; ++index) {
+            reader_.read(index, samples_[index]);
+        }
+
+        static uint32_t lastLogMs = 0;
+        if (nowMs - lastLogMs >= 2000) {
+            lastLogMs = nowMs;
+            for (size_t index = 0; index < reader_.count() && index < 4; ++index) {
+                if (samples_[index].valid) {
+                    debugLog.print("CT1780 Sensor ");
+                    debugLog.print(String(index + 1));
+                    debugLog.print(": ");
+                    debugLog.print(String(samples_[index].fahrenheit, 1));
+                    debugLog.println(" F");
+                } else {
+                    debugLog.print("CT1780 Sensor ");
+                    debugLog.print(String(index + 1));
+                    debugLog.print(": Read Failed (");
+                    debugLog.print(thermocoupleFaultReasonName(samples_[index].fault));
+                    debugLog.println(")");
+                }
+            }
+        }
     }
 
     if (mode_ == Mode::Automatic) {
@@ -53,8 +85,8 @@ void KilnController::setMode(Mode mode) {
     }
 }
 
-void KilnController::setTargetCelsius(float target) {
-    targetCelsius_ = max(0.0F, target);
+void KilnController::setTargetFahrenheit(float target) {
+    targetFahrenheit_ = max(32.0F, target);
 }
 
 void KilnController::setManualCoil(size_t coil, bool enabled, float powerPercent) {
@@ -68,7 +100,7 @@ bool KilnController::startProfile(const HeatingProfile& profile, uint32_t nowMs)
     bool hasReading = false;
     for (size_t index = 0; index < reader_.count() && index < 4; ++index) {
         if (samples_[index].valid) {
-            hottest = max(hottest, samples_[index].celsius);
+            hottest = max(hottest, samples_[index].fahrenheit);
             hasReading = true;
         }
     }
@@ -95,8 +127,8 @@ void KilnController::stop() {
 }
 
 KilnController::Mode KilnController::mode() const { return mode_; }
-float KilnController::targetCelsius() const {
-    return mode_ == Mode::Profile ? profileExecutor_.targetCelsius() : targetCelsius_;
+float KilnController::targetFahrenheit() const {
+    return mode_ == Mode::Profile ? profileExecutor_.targetFahrenheit() : targetFahrenheit_;
 }
 HeatingProfileRunState KilnController::profileState() const { return profileExecutor_.state(); }
 const HeatingProfileExecutor& KilnController::profileExecutor() const { return profileExecutor_; }
@@ -105,11 +137,11 @@ const TemperatureSample& KilnController::sample(size_t index) const { return sam
 const TimeProportionalSsr& KilnController::coil(size_t index) const { return *coils_[index]; }
 
 void KilnController::applyAutomaticControl() {
-    applyTargetControl(targetCelsius_);
+    applyTargetControl(targetFahrenheit_);
 }
 
 void KilnController::applyProfileControl() {
-    applyTargetControl(profileExecutor_.targetCelsius());
+    applyTargetControl(profileExecutor_.targetFahrenheit());
 }
 
 void KilnController::applyTargetControl(float target) {
@@ -117,7 +149,7 @@ void KilnController::applyTargetControl(float target) {
     bool hasReading = false;
     for (size_t index = 0; index < reader_.count() && index < 4; ++index) {
         if (samples_[index].valid) {
-            hottest = max(hottest, samples_[index].celsius);
+            hottest = max(hottest, samples_[index].fahrenheit);
             hasReading = true;
         }
     }

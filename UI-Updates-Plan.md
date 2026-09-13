@@ -89,9 +89,9 @@ Use a versioned JSON format for sharing:
     "application": "pottery",
     "description": "Ramp and soak firing schedule",
     "segments": [
-      {"type": "ramp", "targetCelsius": 600, "rateCelsiusPerHour": 150},
-      {"type": "ramp", "targetCelsius": 1220, "rateCelsiusPerHour": 100},
-      {"type": "soak", "targetCelsius": 1220, "durationMinutes": 20}
+      {"type": "ramp", "value": 1112, "rate": 270, "unit": "F"},
+      {"type": "ramp", "value": 2228, "rate": 180, "unit": "F"},
+      {"type": "soak", "value": 2228, "rate": 0, "unit": "F", "durationMinutes": 20}
     ]
   }
 }

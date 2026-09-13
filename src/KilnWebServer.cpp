@@ -1,8 +1,17 @@
 #include "KilnWebServer.h"
 #include <ArduinoJson.h>
-#include "PreferencesHeatingProfileRepository.h"
+#include "DebugLog.h"
 
 namespace {
+bool convertInputToFahrenheit(const String& value, const String& unit, float& fahrenheit, bool rate) {
+    if (value.isEmpty() || (unit != "F" && unit != "C")) {
+        return false;
+    }
+    const float input = value.toFloat();
+    fahrenheit = unit == "C" ? (rate ? input * 9.0F / 5.0F : input * 9.0F / 5.0F + 32.0F) : input;
+    return isfinite(fahrenheit);
+}
+
 void copyArgument(WebServer& server, const char* name, char* destination, size_t capacity) {
     const String value = server.arg(name);
     strncpy(destination, value.c_str(), capacity - 1);
@@ -51,7 +60,7 @@ HeatingSegmentType segmentTypeFromName(const String& value) {
 }
 }
 
-KilnWebServer::KilnWebServer(KilnController& controller, WiFiProvisioningManager& wifi, IHeatingProfileRepository& profiles)
+KilnWebServer::KilnWebServer(KilnController& controller, WiFiProvisioningManager& wifi, SdCardHeatingProfileRepository& profiles)
     : controller_(controller), wifi_(wifi), profiles_(profiles) {}
 
 void KilnWebServer::begin() {
@@ -82,53 +91,254 @@ async function connectWifi(){message.textContent='Connecting...';const body=new 
         server_.send(200, "text/html", R"HTML(
 <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kiln Manager</title><style>
-body{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;background:#f4f1ea;color:#24231f}
-main{background:white;padding:1.5rem;border:1px solid #d7d0c2;border-radius:8px}h1{margin-top:0}
-label{display:block;margin-top:1rem;font-weight:600}input,select,button{font:inherit;padding:.55rem;margin-top:.35rem}
-input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right:.4rem}.stop{background:#a92323;color:white;border:0}
-#readings{margin:1rem 0;padding:.8rem;background:#eee9df;min-height:2rem}
-.profile{border-top:1px solid #d7d0c2;margin-top:1.5rem;padding-top:1rem}.segment{border:1px solid #d7d0c2;margin:.6rem 0;background:#faf9f6}.segment-header{display:flex;justify-content:space-between;align-items:center;padding:.6rem;cursor:grab}.segment-body{padding:0 .6rem .6rem}.segment.collapsed .segment-body{display:none}.segment-toggle{font-weight:700;font-size:1.1rem}
-</style></head><body><main><h1>Kiln Manager</h1>
+:root{color-scheme:light;--page:#f4f1ea;--surface:#fff;--text:#24231f;--muted:#6c675e;--border:#d7d0c2;--panel:#eee9df;--accent:#426b66}
+:root.dark{color-scheme:dark;--page:#1c2425;--surface:#273031;--text:#edf1ed;--muted:#b6c0bc;--border:#465252;--panel:#33403f;--accent:#8fc5b8}
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;max-width:760px;margin:1.5rem auto;padding:0 1rem;background:var(--page);color:var(--text);transition:background .2s,color .2s}
+main{background:var(--surface);padding:1.5rem;border:1px solid var(--border);border-radius:10px}h1,h2,h3{margin-top:0}
+label{display:block;margin-top:1rem;font-weight:600}input,select,button{font:inherit;padding:.55rem;margin-top:.35rem;color:inherit;background:var(--surface);border:1px solid var(--border)}
+input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right:.4rem;border-radius:4px}.stop{background:#a92323;color:white;border:0;font-weight:700;padding:.75rem 1.2rem}
+#readings{margin:1rem 0;padding:.8rem 1rem;background:var(--panel);border-radius:6px;font-size:1.1rem;font-weight:600}
+#debug-panel{margin-top:1.5rem}#debug-output{margin-top:.5rem;padding:.8rem;background:#1f2528;color:#d8e0df;min-height:10rem;max-height:22rem;overflow:auto;white-space:pre-wrap;font:12px monospace;border-radius:6px}
+.app-header{display:flex;align-items:center;justify-content:space-between;margin:-.25rem 0 1rem}.menu-button{font-size:1.5rem;line-height:1;padding:.25rem .6rem;margin:0}
+.drawer-backdrop{display:none;position:fixed;inset:0;background:#0008;z-index:9}.drawer{position:fixed;top:0;right:0;width:min(88vw,320px);height:100%;padding:1.5rem;background:var(--surface);box-shadow:-8px 0 24px #0003;transform:translateX(105%);transition:transform .2s;z-index:10}.drawer.open{transform:translateX(0)}.drawer-backdrop.open{display:block}.drawer h2{margin:0 0 1rem}.drawer-entry{display:block;width:100%;text-align:left;margin:0}
+.settings{display:none;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border)}.settings.visible{display:block}.setting-row{display:flex;justify-content:space-between;align-items:center;gap:1rem;margin:1rem 0}.switch{position:relative;width:3rem;height:1.7rem;margin:0;flex:0 0 auto}.switch input{opacity:0;width:0;height:0}.slider{position:absolute;inset:0;border-radius:2rem;background:var(--border);cursor:pointer}.slider:before{content:'';position:absolute;width:1.2rem;height:1.2rem;left:.25rem;top:.25rem;border-radius:50%;background:var(--surface);transition:.2s}.switch input:checked+.slider{background:var(--accent)}.switch input:checked+.slider:before{transform:translateX(1.3rem)}
+.tabs{display:flex;gap:.25rem;border-bottom:2px solid var(--border);margin:1.2rem 0 1.5rem}.tab-btn{background:none;border:none;border-bottom:3px solid transparent;padding:.6rem 1rem;font-weight:600;cursor:pointer;color:var(--muted);border-radius:0;margin:0}.tab-btn.active{border-bottom-color:var(--accent);color:var(--text)}.tab-panel{display:none}.tab-panel.active{display:block}
+.filter-bar{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:1rem}.filter-chip{background:var(--panel);border:1px solid var(--border);border-radius:1.5rem;padding:.3rem .8rem;font-size:.85rem;cursor:pointer;color:var(--text);margin:0;transition:.15s}.filter-chip.active{background:var(--accent);color:white;border-color:var(--accent)}
+.profile-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:1rem;margin-top:1rem}
+.profile-card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:1rem;cursor:pointer;transition:transform .15s,box-shadow .15s;display:flex;flex-direction:column;justify-content:space-between;min-height:120px}.profile-card:hover{transform:translateY(-2px);box-shadow:0 4px 14px rgba(0,0,0,0.1);border-color:var(--accent)}.profile-card h3{margin:0 0 .4rem;font-size:1.05rem}.profile-card p{margin:.3rem 0;font-size:.85rem;color:var(--muted);line-height:1.3;flex:1}
+.badge{display:inline-block;background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:.15rem .45rem;font-size:.75rem;color:var(--muted);font-weight:600}
+.modal-backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:100;align-items:center;justify-content:center;padding:1rem}.modal-backdrop.open{display:flex}
+.modal{background:var(--surface);border:1px solid var(--border);border-radius:12px;width:min(100%,560px);max-height:85vh;display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,0.3);overflow:hidden}.modal-header{padding:1rem 1.25rem;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center}.modal-header h3{margin:0}.modal-close{background:none;border:none;font-size:1.5rem;cursor:pointer;color:var(--muted);padding:0;line-height:1;margin:0}.modal-body{padding:1.25rem;overflow-y:auto;flex:1}.modal-footer{padding:1rem 1.25rem;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:.5rem;flex-wrap:wrap}
+.step-table{width:100%;border-collapse:collapse;margin-top:.8rem;font-size:.88rem}.step-table th,.step-table td{padding:.45rem .6rem;text-align:left;border-bottom:1px solid var(--border)}.step-table th{color:var(--muted);font-weight:600}
+.segment{border:1px solid var(--border);margin:.6rem 0;background:var(--surface);border-radius:6px}.segment-header{display:flex;justify-content:space-between;align-items:center;padding:.6rem;cursor:grab}.segment-body{padding:0 .6rem .6rem}.segment-remove{font-size:1.3rem;font-weight:700;cursor:pointer;line-height:1;padding:0 .2rem;color:var(--muted);transition:color .2s}.segment-remove:hover{color:#a92323}
+</style></head><body><main><header class="app-header"><h1>Kiln Manager</h1><button class="menu-button" aria-label="Open menu" onclick="toggleMenu(true)">&#9776;</button></header>
+<div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleMenu(false)"></div><aside id="drawer" class="drawer" aria-label="Main menu"><h2>Menu</h2><button class="drawer-entry" onclick="showSettings()">Settings</button><section id="settings" class="settings"><h3>Settings</h3><div class="setting-row"><span>Light/Dark Mode</span><label class="switch"><input id="darkMode" type="checkbox" onchange="setTheme(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>Debug Menu</span><label class="switch"><input id="debugToggle" type="checkbox" onchange="setDebugMenu(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>SD Card</span><span id="sdStatus">Checking...</span></div><label for="units">Units<select id="units" onchange="setUnits(this.value)"><option value="celsius">Celsius</option><option value="fahrenheit">Fahrenheit</option></select></label></section></aside>
+
 <div id="readings">Waiting for readings...</div>
-<label>Mode<select id="mode"><option value="manual">Manual</option><option value="automatic">Automatic</option></select></label>
-<label>Target Celsius<input id="target" type="number" min="0" step="1" value="0"></label>
-<button onclick="setMode()">Set mode</button><button onclick="setTarget()">Set target</button>
-<section class="profile"><h2>Scheduled profiles</h2>
-<label>Saved profile<select id="profileSelect" onchange="loadSelectedProfile()"><option value="">Create a new profile</option></select></label>
-<label>Name<input id="profileName" maxlength="47" value="New profile"></label>
-<label>Application<select id="profileApplication"><option>General</option><option>Pottery</option><option>Investment casting burnout</option><option>Metal heat treatment</option></select></label>
-<label>Description<input id="profileDescription" maxlength="127"></label>
-<div id="segments"></div>
-<button onclick="addSegment('ramp')">Add ramp</button><button onclick="addSegment('soak')">Add soak</button><button onclick="addSegment('cooling')">Add cooling</button>
-<p><button onclick="saveProfile()">Save profile</button><button onclick="startSelectedProfile()">Start selected profile</button><button onclick="deleteSelectedProfile()">Delete selected</button><button onclick="exportProfile()">Export selected</button></p><label>Import profile JSON<input id="profileFile" type="file" accept="application/json" onchange="importProfile()"></label><p id="profileMessage"></p></section>
-<h2>Manual coils</h2><label>Coil 1 power %<input id="p1" type="range" min="0" max="100" value="0" oninput="v1.textContent=this.value"></label><span id="v1">0</span>%
-<button onclick="setCoil(1,true)">Coil 1 on</button><button onclick="setCoil(1,false)">Coil 1 off</button>
-<label>Coil 2 power %<input id="p2" type="range" min="0" max="100" value="0" oninput="v2.textContent=this.value"></label><span id="v2">0</span>%
-<button onclick="setCoil(2,true)">Coil 2 on</button><button onclick="setCoil(2,false)">Coil 2 off</button>
-<p><button class="stop" onclick="fetch('/api/stop',{method:'POST'})">EMERGENCY STOP</button></p>
+
+<nav class="tabs">
+  <button id="tabBtn-operations" class="tab-btn active" onclick="switchTab('operations')">Operations</button>
+  <button id="tabBtn-profiles" class="tab-btn" onclick="switchTab('profiles')">Profile Manager</button>
+  <button id="tabBtn-manual" class="tab-btn" onclick="switchTab('manual')">Manual Mode</button>
+</nav>
+
+<!-- Tab 1: Operations -->
+<section id="tab-operations" class="tab-panel active">
+  <h2>Firing Operations</h2>
+  <div class="filter-bar" id="categoryFilters"></div>
+  <div class="profile-grid" id="profileGrid">Loading profiles...</div>
+</section>
+
+<!-- Profile Modal -->
+<div id="profileModal" class="modal-backdrop" onclick="if(event.target===this)closeProfileModal()">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 id="modalTitle">Profile Details</h3>
+      <button class="modal-close" onclick="closeProfileModal()">&times;</button>
+    </div>
+    <div class="modal-body" id="modalBody">Loading...</div>
+    <div class="modal-footer">
+      <button id="modalEditBtn" onclick="editModalProfile()">Edit in Manager</button>
+      <button id="modalStartBtn" onclick="startModalProfile()" style="background:var(--accent);color:white;border:none;font-weight:600;">Run Profile</button>
+      <button onclick="closeProfileModal()">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Tab 2: Profile Manager -->
+<section id="tab-profiles" class="tab-panel">
+  <h2>Profile Manager</h2>
+  <label>Saved profile<select id="profileSelect" onchange="loadSelectedProfile()"><option value="">Create a new profile</option></select></label>
+  <label>Name<input id="profileName" maxlength="47" value="New profile"></label>
+  <label>Application<select id="profileApplication"><option>General</option><option>Pottery</option><option>Investment casting burnout</option><option>Metal heat treatment</option></select></label>
+  <label>Description<input id="profileDescription" maxlength="127"></label>
+  <div id="segments"></div>
+  <button onclick="addSegment('ramp')">Ramp Up</button><button onclick="addSegment('cooling')">Ramp Down</button>
+  <p><button onclick="saveProfile()">Save profile</button><button onclick="startSelectedProfile()">Start selected profile</button><button onclick="deleteSelectedProfile()">Delete selected</button><button onclick="exportProfile()">Export selected</button></p>
+  <label>Import profile JSON<input id="profileFile" type="file" accept="application/json" onchange="importProfile()"></label>
+  <p id="profileMessage"></p>
+</section>
+
+<!-- Tab 3: Manual Mode -->
+<section id="tab-manual" class="tab-panel">
+  <h2>Manual & Target Controls</h2>
+  <label>Mode<select id="mode"><option value="manual">Manual Mode</option><option value="automatic">Automatic Target</option></select></label>
+  <label id="targetLabel">Target Celsius<input id="target" type="number" min="0" step="1" value="0"></label>
+  <button onclick="setMode()">Set mode</button><button onclick="setTarget()">Set target</button>
+  <h3 style="margin-top:1.5rem">Manual Coils</h3>
+  <label>Coil 1 power %<input id="p1" type="range" min="0" max="100" value="0" oninput="v1.textContent=this.value"></label><span id="v1">0</span>%
+  <button onclick="setCoil(1,true)">Coil 1 on</button><button onclick="setCoil(1,false)">Coil 1 off</button>
+  <label>Coil 2 power %<input id="p2" type="range" min="0" max="100" value="0" oninput="v2.textContent=this.value"></label><span id="v2">0</span>%
+  <button onclick="setCoil(2,true)">Coil 2 on</button><button onclick="setCoil(2,false)">Coil 2 off</button>
+  <p style="margin-top:1.2rem"><button class="stop" onclick="fetch('/api/stop',{method:'POST'})">EMERGENCY STOP</button></p>
+  <section id="debug-panel" style="margin-top:2rem"><h2>IC serial output</h2><pre id="debug-output">Waiting for serial output...</pre></section>
+</section>
 </main><script>
+let units=localStorage.getItem('kilnmanager.units')||'fahrenheit';const savedDark=localStorage.getItem('kilnmanager.dark')==='true';const savedDebug=localStorage.getItem('kilnmanager.debug')==='true';
+let currentTab='operations';let loadedProfilesList=[];let activeFilterCategory='all';let selectedModalProfileId=0;
+
+function unitName(){return units==='fahrenheit'?'Fahrenheit':'Celsius'} function toDisplay(fahrenheit){return units==='fahrenheit'?fahrenheit:(fahrenheit-32)*5/9} function toDisplayDelta(fahrenheit){return units==='fahrenheit'?fahrenheit:fahrenheit*5/9} function fromDisplay(value){return units==='fahrenheit'?value:value*9/5+32} function fromDisplayDelta(value){return units==='fahrenheit'?value:value*9/5}
+function toggleMenu(open){drawer.classList.toggle('open',open);drawerBackdrop.classList.toggle('open',open)} function showSettings(){settings.classList.add('visible')}
+function setTheme(dark){document.documentElement.classList.toggle('dark',dark);darkMode.checked=dark;localStorage.setItem('kilnmanager.dark',dark)}
+function setDebugMenu(enabled){debugToggle.checked=enabled;localStorage.setItem('kilnmanager.debug',enabled);if(enabled||currentTab==='manual')refreshDebugLog()}
+function setUnits(value){units=value;localStorage.setItem('kilnmanager.units',units);updateUnitLabels();renderSegments();renderOperationsGrid();refresh()}
+function updateUnitLabels(){targetLabel.firstChild.nodeValue='Target '+unitName()+' ';target.min=units==='fahrenheit'?'32':'0';target.max=units==='fahrenheit'?'2502':'1372'}
 const post=(u)=>fetch(u,{method:'POST'}); function setMode(){post('/api/mode?mode='+mode.value)}
-function setTarget(){post('/api/target?celsius='+target.value)} function setCoil(c,on){post('/api/coils?coil='+c+'&enabled='+(on?1:0)+'&power='+document.getElementById('p'+c).value)}
-let profileId=0;let draft=[];let draggedIndex=-1;function normalizeSoakTargets(){draft.forEach((s,i)=>{if(s.type==='soak'&&i>0)s.targetCelsius=draft[i-1].targetCelsius})}
-function addSegment(type,collapsed=true){draft.push({name:type.charAt(0).toUpperCase()+type.slice(1)+' '+(draft.length+1),type:type,targetCelsius:type==='cooling'?100:1000,rateCelsiusPerHour:100,durationMinutes:type==='soak'?30:0,collapsed:collapsed});normalizeSoakTargets();renderSegments()}
-function segmentDurationLabel(s,i){if(s.type==='soak')return 'Hold: '+s.durationMinutes+' minutes';const start=i>0?draft[i-1].targetCelsius:0;const hours=s.rateCelsiusPerHour>0?Math.abs(s.targetCelsius-start)/s.rateCelsiusPerHour:0;return (s.type==='cooling'?'Estimated cooling: ':'Estimated duration: ')+hours.toFixed(1)+' hours'}
-function toggleSegment(i){draft[i].collapsed=!draft[i].collapsed;renderSegments()}
+function setTarget(){post('/api/target?value='+encodeURIComponent(target.value)+'&unit='+(units==='fahrenheit'?'F':'C'))} function setCoil(c,on){post('/api/coils?coil='+c+'&enabled='+(on?1:0)+'&power='+document.getElementById('p'+c).value)}
+
+function switchTab(tabName){
+  currentTab=tabName;
+  document.querySelectorAll('.tab-btn').forEach(b=>b.classList.remove('active'));
+  document.querySelectorAll('.tab-panel').forEach(p=>p.classList.remove('active'));
+  const btn=document.getElementById('tabBtn-'+tabName);
+  const panel=document.getElementById('tab-'+tabName);
+  if(btn)btn.classList.add('active');
+  if(panel)panel.classList.add('active');
+  if(tabName==='manual'||debugToggle.checked)refreshDebugLog();
+}
+
+let profileId=0;let draft=[];let draggedIndex=-1;
+function addSegment(type){const prevTarget=draft.length>0?draft[draft.length-1].targetFahrenheit:fromDisplay(0);const typeLabel=type==='cooling'?'Ramp Down ':'Ramp Up ';draft.push({name:typeLabel+(draft.length+1),type:type,targetFahrenheit:prevTarget,rateFahrenheitPerHour:180,durationMinutes:0});renderSegments()}
+function segmentDurationLabel(s,i){const start=i>0?draft[i-1].targetFahrenheit:32;const rampHours=s.rateFahrenheitPerHour>0?Math.abs(s.targetFahrenheit-start)/s.rateFahrenheitPerHour:0;const totalHours=rampHours+(s.durationMinutes/60);const label=s.type==='cooling'?'Est. cooling: ':'Est. duration: ';const holdNote=s.durationMinutes>0?' ('+s.durationMinutes+' min hold)':'';return label+totalHours.toFixed(1)+' hrs'+holdNote}
 function beginDrag(i){draggedIndex=i}
-function dropSegment(i){if(draggedIndex<0||draggedIndex===i)return;const moved=draft.splice(draggedIndex,1)[0];draft.splice(i,0,moved);draggedIndex=-1;normalizeSoakTargets();renderSegments()}
-function renderSegments(){normalizeSoakTargets();segments.innerHTML=draft.map((s,i)=>{const soak=s.type==='soak';const target=i>0&&soak?draft[i-1].targetCelsius:s.targetCelsius;return '<div class="segment '+(s.collapsed?'collapsed':'')+'" ondragover="event.preventDefault()" ondrop="dropSegment('+i+')"><div class="segment-header" draggable="true" ondragstart="beginDrag('+i+')" onclick="toggleSegment('+i+')"><strong>'+s.name+'</strong><span class="segment-toggle">'+(s.collapsed?'+':'-')+'</span></div><div class="segment-body"><label>Name<input data-i="'+i+'" data-field="name" maxlength="39" value="'+s.name+'"></label><label>Type<select data-i="'+i+'" data-field="type"><option '+(s.type==='ramp'?'selected':'')+'>ramp</option><option '+(s.type==='soak'?'selected':'')+'>soak</option><option '+(s.type==='cooling'?'selected':'')+'>cooling</option></select></label><label>Target C<input data-i="'+i+'" data-field="targetCelsius" type="number" min="0" max="1372" step="1" value="'+target+'" '+(soak?'disabled':'')+'></label>'+(soak?'':'<label>Rate C/hour<input data-i="'+i+'" data-field="rateCelsiusPerHour" type="number" min="1" max="1000" step="1" value="'+s.rateCelsiusPerHour+'"></label>')+'<label>Soak minutes<input data-i="'+i+'" data-field="durationMinutes" type="number" min="0" max="10080" step="1" value="'+s.durationMinutes+'"></label><div>'+segmentDurationLabel(s,i)+'</div><button onclick="addSegmentAfter('+i+')">Add</button><button onclick="removeSegment('+i+')">Remove</button></div></div>'}).join('');segments.querySelectorAll('[data-field]').forEach((input)=>input.onchange=()=>{draft[input.dataset.i][input.dataset.field]=input.type==='number'?Number(input.value):input.value;renderSegments()})}
-function addSegmentAfter(i){draft[i].collapsed=true;draft.splice(i+1,0,{name:'Ramp '+(i+2),type:'ramp',targetCelsius:1000,rateCelsiusPerHour:100,durationMinutes:0,collapsed:false});renderSegments()}
+function dropSegment(i){if(draggedIndex<0||draggedIndex===i)return;const moved=draft.splice(draggedIndex,1)[0];draft.splice(i,0,moved);draggedIndex=-1;renderSegments()}
+function renderSegments(){
+  segments.innerHTML=draft.map((s,i)=>{
+    const temperatureLabel='Target '+unitName();
+    const rateLabel='Rate '+unitName()+'/hour';
+    return '<div class="segment" ondragover="event.preventDefault()" ondrop="dropSegment('+i+')">' +
+      '<div class="segment-header" draggable="true" ondragstart="beginDrag('+i+')">' +
+        '<strong>'+s.name+'</strong>' +
+        '<span class="segment-remove" onclick="removeSegment('+i+')" title="Remove step">&times;</span>' +
+      '</div>' +
+      '<div class="segment-body">' +
+        '<label>Name<input data-i="'+i+'" data-field="name" maxlength="39" value="'+s.name+'"></label>' +
+        '<label>Type<select data-i="'+i+'" data-field="type"><option value="ramp" '+(s.type==='ramp'?'selected':'')+'>Ramp Up</option><option value="cooling" '+(s.type==='cooling'?'selected':'')+'>Ramp Down</option></select></label>' +
+        '<label>'+temperatureLabel+'<input data-i="'+i+'" data-field="targetFahrenheit" type="number" min="32" max="2502" step="1" value="'+toDisplay(s.targetFahrenheit).toFixed(1)+'"></label>' +
+        '<label>'+rateLabel+'<input data-i="'+i+'" data-field="rateFahrenheitPerHour" type="number" min="1" max="1800" step="1" value="'+toDisplayDelta(s.rateFahrenheitPerHour).toFixed(1)+'"></label>' +
+        '<label>Soak / Hold minutes<input data-i="'+i+'" data-field="durationMinutes" type="number" min="0" max="10080" step="1" value="'+s.durationMinutes+'"></label>' +
+        '<div>'+segmentDurationLabel(s,i)+'</div>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+  segments.querySelectorAll('[data-field]').forEach((input)=>input.onchange=()=>{
+    const field=input.dataset.field;
+    const value=input.type==='number'?Number(input.value):input.value;
+    draft[input.dataset.i][field]=field==='targetFahrenheit'?fromDisplay(value):field==='rateFahrenheitPerHour'?fromDisplayDelta(value):value;
+    renderSegments();
+  });
+}
 function removeSegment(i){draft.splice(i,1);renderSegments()}
-async function loadProfiles(){const response=await fetch('/api/profiles');const payload=await response.json();if(!response.ok||!Array.isArray(payload))throw new Error(payload.error||'Unable to load profiles');profileSelect.innerHTML='<option value="">Create a new profile</option>'+payload.map((p)=>'<option value="'+p.id+'">'+p.name+' ('+Math.round(p.durationSeconds/60)+' min)</option>').join('');return payload}
-async function loadSelectedProfile(){profileId=Number(profileSelect.value)||0;if(!profileId){profileName.value='New profile';profileDescription.value='';draft=[];renderSegments();return}const p=await (await fetch('/api/profile?id='+profileId)).json();profileName.value=p.name;profileApplication.value=p.application;profileDescription.value=p.description;draft=p.segments.map((s)=>({...s,collapsed:false}));renderSegments()}
-async function saveProfile(){normalizeSoakTargets();const body=new URLSearchParams({id:profileId,name:profileName.value.trim(),application:profileApplication.value,description:profileDescription.value,segmentCount:draft.length});draft.forEach((s,i)=>{body.set('segment'+i+'_name',s.name.trim());body.set('segment'+i+'_type',s.type);body.set('segment'+i+'_targetCelsius',s.targetCelsius);body.set('segment'+i+'_rateCelsiusPerHour',s.rateCelsiusPerHour);body.set('segment'+i+'_durationMinutes',s.durationMinutes)});const response=await fetch('/api/profiles',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});const result=await response.json();if(!result.ok){profileMessage.textContent='Profile rejected: '+(result.error||'unknown error');return}profileId=result.id;try{const items=await loadProfiles();if(!items.some((p)=>Number(p.id)===profileId)){throw new Error('saved profile was not returned by the device')}profileSelect.value=profileId;profileMessage.textContent='Profile saved'}catch(error){profileMessage.textContent='Profile saved, but list refresh failed: '+error.message}}
+
+async function loadProfiles(){
+  const response=await fetch('/api/profiles');
+  const payload=await response.json();
+  if(!response.ok||!Array.isArray(payload))throw new Error(payload.error||'Unable to load profiles');
+  loadedProfilesList=payload;
+  profileSelect.innerHTML='<option value="">Create a new profile</option>'+payload.map((p)=>'<option value="'+p.id+'">'+p.name+' ('+Math.round(p.durationSeconds/60)+' min)</option>').join('');
+  renderCategoryFilters();
+  renderOperationsGrid();
+  return payload;
+}
+
+function renderCategoryFilters(){
+  const categories=new Set(['all']);
+  loadedProfilesList.forEach(p=>{if(p.application)categories.add(p.application)});
+  categoryFilters.innerHTML=Array.from(categories).map(cat=>
+    '<button class="filter-chip '+(activeFilterCategory===cat?'active':'')+'" onclick="setCategoryFilter(\''+cat+'\')">'+(cat==='all'?'All Categories':cat)+'</button>'
+  ).join('');
+}
+
+function setCategoryFilter(cat){
+  activeFilterCategory=cat;
+  renderCategoryFilters();
+  renderOperationsGrid();
+}
+
+function renderOperationsGrid(){
+  const filtered=loadedProfilesList.filter(p=>activeFilterCategory==='all'||p.application===activeFilterCategory);
+  if(filtered.length===0){
+    profileGrid.innerHTML='<p style="color:var(--muted)">No profiles found in this category.</p>';
+    return;
+  }
+  profileGrid.innerHTML=filtered.map(p=>
+    '<div class="profile-card" onclick="openProfileModal('+p.id+')">' +
+      '<div>' +
+        '<h3>'+p.name+'</h3>' +
+        '<p>'+(p.description||'No description provided.')+'</p>' +
+      '</div>' +
+      '<div>' +
+        '<span class="badge">'+(p.application||'General')+'</span>' +
+        '<span style="font-size:.8rem;color:var(--muted);float:right;margin-top:.4rem">'+(p.durationSeconds/3600).toFixed(1)+' hrs</span>' +
+      '</div>' +
+    '</div>'
+  ).join('');
+}
+
+async function openProfileModal(id){
+  selectedModalProfileId=id;
+  profileModal.classList.add('open');
+  modalTitle.textContent='Loading...';
+  modalBody.innerHTML='<p>Fetching profile steps...</p>';
+  try{
+    const p=await(await fetch('/api/profile?id='+id)).json();
+    modalTitle.textContent=p.name;
+    const totalSec=p.durationSeconds!==undefined?p.durationSeconds:(p.segments||[]).reduce((acc,s,i)=>{const prev=i>0?p.segments[i-1].targetFahrenheit:32;const r=s.rateFahrenheitPerHour>0?Math.abs(s.targetFahrenheit-prev)/s.rateFahrenheitPerHour:0;return acc+(r*3600)+(s.durationMinutes*60)},0);
+    let html='<p style="color:var(--muted);margin-bottom:.8rem"><span class="badge">'+(p.application||'General')+'</span> &bull; Total duration: '+(totalSec/3600).toFixed(1)+' hrs</p>';
+    if(p.description)html+='<p style="font-size:.9rem;line-height:1.4;margin-bottom:1rem">'+p.description+'</p>';
+    html+='<table class="step-table"><thead><tr><th>#</th><th>Step Name</th><th>Type</th><th>Target ('+unitName()+')</th><th>Rate</th><th>Hold</th></tr></thead><tbody>';
+    let prevF=32;
+    p.segments.forEach((s,i)=>{
+      const typeLabel=s.type==='cooling'?'Ramp Down':s.type==='soak'?'Soak':'Ramp Up';
+      const targetDisp=toDisplay(s.targetFahrenheit).toFixed(1);
+      const rateDisp=toDisplayDelta(s.rateFahrenheitPerHour).toFixed(1);
+      const holdDisp=s.durationMinutes>0?s.durationMinutes+' min':'-';
+      html+='<tr><td>'+(i+1)+'</td><td>'+s.name+'</td><td>'+typeLabel+'</td><td>'+targetDisp+'</td><td>'+rateDisp+'/h</td><td>'+holdDisp+'</td></tr>';
+      prevF=s.targetFahrenheit;
+    });
+    html+='</tbody></table>';
+    modalBody.innerHTML=html;
+  }catch(e){
+    modalTitle.textContent='Error';
+    modalBody.innerHTML='<p style="color:#a92323">Failed to load profile details.</p>';
+  }
+}
+
+function closeProfileModal(){
+  profileModal.classList.remove('open');
+}
+
+async function startModalProfile(){
+  if(!selectedModalProfileId)return;
+  closeProfileModal();
+  const response=await fetch('/api/profile-run/start?id='+selectedModalProfileId,{method:'POST'});
+  alert(response.ok?'Profile run started!':'Could not start profile run.');
+}
+
+async function editModalProfile(){
+  if(!selectedModalProfileId)return;
+  closeProfileModal();
+  profileSelect.value=selectedModalProfileId;
+  await loadSelectedProfile();
+  switchTab('profiles');
+}
+
+async function loadSelectedProfile(){profileId=Number(profileSelect.value)||0;if(!profileId){profileName.value='New profile';profileDescription.value='';draft=[];renderSegments();return}const p=await (await fetch('/api/profile?id='+profileId)).json();profileName.value=p.name;profileApplication.value=p.application;profileDescription.value=p.description;draft=p.segments.map((s)=>({...s}));renderSegments()}
+async function saveProfile(){const body=new URLSearchParams({id:profileId,name:profileName.value.trim(),application:profileApplication.value,description:profileDescription.value,segmentCount:draft.length});draft.forEach((s,i)=>{body.set('segment'+i+'_name',s.name.trim());body.set('segment'+i+'_type',s.type);body.set('segment'+i+'_value',toDisplay(s.targetFahrenheit));body.set('segment'+i+'_rate',toDisplayDelta(s.rateFahrenheitPerHour));body.set('segment'+i+'_unit',units==='fahrenheit'?'F':'C');body.set('segment'+i+'_durationMinutes',s.durationMinutes)});const response=await fetch('/api/profiles',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});const result=await response.json();if(!result.ok){profileMessage.textContent='Profile rejected: '+(result.error||'unknown error');return}profileId=result.id;try{const items=await loadProfiles();if(!items.some((p)=>Number(p.id)===profileId)){throw new Error('saved profile was not returned by the device')}profileSelect.value=profileId;profileMessage.textContent='Profile saved'}catch(error){profileMessage.textContent='Profile saved, but list refresh failed: '+error.message}}
 async function startSelectedProfile(){if(!profileId){profileMessage.textContent='Select a saved profile first';return}const response=await fetch('/api/profile-run/start?id='+profileId,{method:'POST'});profileMessage.textContent=response.ok?'Profile started':'Profile cannot start'}
 async function deleteSelectedProfile(){if(!profileId)return;await fetch('/api/profiles?id='+profileId,{method:'DELETE'});profileId=0;await loadProfiles();loadSelectedProfile()}
 function exportProfile(){if(profileId)window.location='/api/profile/export?id='+profileId}
 async function importProfile(){const file=profileFile.files[0];if(!file)return;const response=await fetch('/api/profiles/import',{method:'POST',headers:{'Content-Type':'application/json'},body:await file.text()});const result=await response.json();profileMessage.textContent=result.ok?'Profile imported':'Import rejected';if(result.ok){profileId=result.id;await loadProfiles();profileSelect.value=profileId;await loadSelectedProfile()}}
-async function refresh(){const s=await (await fetch('/api/status')).json();readings.innerHTML=s.sensors.map((x,i)=>'Sensor '+(i+1)+': '+(x.valid?x.celsius+' C / '+x.fahrenheit+' F':'invalid')).join('<br>')||'No sensors';target.value=s.targetCelsius;mode.value=s.mode} addSegment('ramp',false);loadProfiles();setInterval(refresh,2000);refresh();
+async function refresh(){try{const s=await (await fetch('/api/status')).json();document.getElementById('readings').innerHTML=s.sensors.map((x,i)=>'Sensor '+(i+1)+': '+(x.valid?toDisplay(x.fahrenheit).toFixed(1)+' '+(units==='fahrenheit'?'F':'C'):'<span style="color:#a92323">Invalid ('+(x.fault||'error')+')</span>')).join('<br>')||'No sensors';target.value=toDisplay(s.targetFahrenheit).toFixed(1);mode.value=s.mode;const sd=document.getElementById('sdStatus');if(sd){if(s.sdMounted){const sz=s.sdSizeMB>1024?(s.sdSizeMB/1024).toFixed(1)+' GB':s.sdSizeMB+' MB';sd.textContent='Detected ('+sz+')';sd.style.color='var(--accent)'}else{sd.textContent='Not detected';sd.style.color='var(--muted)'}}}catch(e){}}
+async function refreshDebugLog(){if(!debugToggle.checked&&currentTab!=='manual')return;try{const response=await fetch('/api/debug/log');if(!response.ok)return;const dp=document.getElementById('debug-panel');if(dp)dp.style.display='block';debugOutput.textContent=await response.text();debugOutput.scrollTop=debugOutput.scrollHeight}catch(e){}}
+setTheme(savedDark);setDebugMenu(savedDebug);document.getElementById('units').value=units;updateUnitLabels();addSegment('ramp',false);loadProfiles();setInterval(refresh,2000);refresh();
+setInterval(refreshDebugLog,1000);refreshDebugLog();
 </script></body></html>)HTML");
     });
     server_.on("/api/status", HTTP_GET, [this]() { sendStatus(); });
+#if KILN_DEBUG
+    server_.on("/api/debug/log", HTTP_GET, [this]() { sendDebugLog(); });
+#endif
     server_.on("/api/profiles", HTTP_GET, [this]() { sendProfiles(); });
     server_.on("/api/profiles", HTTP_POST, [this]() { handleProfileSave(); });
     server_.on("/api/profiles/import", HTTP_POST, [this]() { handleProfileImport(); });
@@ -152,22 +362,48 @@ async function refresh(){const s=await (await fetch('/api/status')).json();readi
 
 void KilnWebServer::handleClient() { server_.handleClient(); }
 
+#if KILN_DEBUG
+void KilnWebServer::sendDebugLog() {
+    if (server_.hasArg("source") && server_.arg("source") == "sd") {
+        server_.send(200, "text/plain", debugLog.readSdLog());
+    } else {
+        server_.send(200, "text/plain", debugLog.text());
+    }
+}
+#endif
+
 void KilnWebServer::sendStatus() {
     const char* mode = controller_.mode() == KilnController::Mode::Automatic ? "automatic" : controller_.mode() == KilnController::Mode::Profile ? "profile" : "manual";
-    String json = "{\"mode\":\"" + String(mode) + "\",\"targetCelsius\":" + String(controller_.targetCelsius(), 1) + ",\"profileState\":" + String(static_cast<int>(controller_.profileState())) + ",\"wifiState\":\"" + wifi_.stateName() + "\",\"ip\":\"" + wifi_.ipAddress() + "\",\"sensors\":[";
+    const float targetFahrenheit = controller_.targetFahrenheit();
+    const bool sdMounted = profiles_.checkMounted();
+    const unsigned long sdSizeMB = sdMounted ? static_cast<unsigned long>(profiles_.cardSize() / (1024 * 1024)) : 0;
+
+    String json = "{\"mode\":\"" + String(mode) +
+                  "\",\"targetFahrenheit\":" + String(targetFahrenheit, 1) +
+                  ",\"profileState\":" + String(static_cast<int>(controller_.profileState())) +
+                  ",\"wifiState\":\"" + wifi_.stateName() +
+                  "\",\"ip\":\"" + wifi_.ipAddress() +
+                  "\",\"sdMounted\":" + String(sdMounted ? "true" : "false") +
+                  ",\"sdSizeMB\":" + String(sdSizeMB) +
+                  ",\"sdLogEnabled\":" + String(debugLog.isSdLoggingEnabled() ? "true" : "false") +
+                  ",\"logRetentionHours\":" + String(debugLog.retentionHours()) +
+                  ",\"sensors\":[";
     for (size_t index = 0; index < controller_.sensorCount(); ++index) {
         if (index > 0) json += ",";
         const auto& reading = controller_.sample(index);
-        json += "{\"valid\":" + String(reading.valid ? "true" : "false") + ",\"celsius\":" + String(reading.celsius, 1) + ",\"fahrenheit\":" + String(reading.fahrenheit(), 1) + "}";
+        json += "{\"valid\":" + String(reading.valid ? "true" : "false") +
+                ",\"fahrenheit\":" + String(reading.fahrenheit, 1) +
+                ",\"fault\":\"" + String(thermocoupleFaultReasonName(reading.fault)) + "\"}";
     }
     json += "]}";
     server_.send(200, "application/json", json);
 }
 
 void KilnWebServer::sendProfiles() {
-    static HeatingProfile profiles[PreferencesHeatingProfileRepository::kMaximumProfiles];
+    constexpr size_t kMaxListProfiles = 32;
+    static HeatingProfile profiles[kMaxListProfiles];
     size_t count = 0;
-    const HeatingProfileRepositoryError result = profiles_.list(profiles, PreferencesHeatingProfileRepository::kMaximumProfiles, count);
+    const HeatingProfileRepositoryError result = profiles_.list(profiles, kMaxListProfiles, count);
     if (result != HeatingProfileRepositoryError::None) {
         server_.send(500, "application/json", "{\"ok\":false,\"error\":\"profile storage\"}");
         return;
@@ -179,6 +415,8 @@ void KilnWebServer::sendProfiles() {
         appendJsonString(json, profiles[index].name);
         json += "\",\"application\":\"";
         appendJsonString(json, profiles[index].application);
+        json += "\",\"description\":\"";
+        appendJsonString(json, profiles[index].description);
         json += "\",\"durationSeconds\":" + String(profiles[index].totalDurationSeconds(), 0) + "}";
     }
     json += "]";
@@ -198,13 +436,14 @@ void KilnWebServer::sendProfile() {
     appendJsonString(json, profile.application);
     json += "\",\"description\":\"";
     appendJsonString(json, profile.description);
-    json += "\",\"segments\":[";
+    json += "\",\"durationSeconds\":" + String(profile.totalDurationSeconds(), 0);
+    json += ",\"segments\":[";
     for (size_t index = 0; index < profile.segmentCount; ++index) {
         if (index > 0) json += ",";
         const HeatingSegment& segment = profile.segments[index];
         json += "{\"name\":\"";
         appendJsonString(json, segment.name);
-        json += "\",\"type\":\"" + String(segmentTypeName(segment.type)) + "\",\"targetCelsius\":" + String(segment.targetCelsius, 1) + ",\"rateCelsiusPerHour\":" + String(segment.rateCelsiusPerHour, 1) + ",\"durationMinutes\":" + String(segment.durationMinutes) + "}";
+        json += "\",\"type\":\"" + String(segmentTypeName(segment.type)) + "\",\"targetFahrenheit\":" + String(segment.targetFahrenheit, 1) + ",\"rateFahrenheitPerHour\":" + String(segment.rateFahrenheitPerHour, 1) + ",\"durationMinutes\":" + String(segment.durationMinutes) + "}";
     }
     json += "]}";
     server_.send(200, "application/json", json);
@@ -229,8 +468,9 @@ void KilnWebServer::sendProfileExport() {
         JsonObject value = segments.add<JsonObject>();
         value["name"] = segment.name;
         value["type"] = segmentTypeName(segment.type);
-        value["targetCelsius"] = segment.targetCelsius;
-        value["rateCelsiusPerHour"] = segment.rateCelsiusPerHour;
+        value["value"] = segment.targetFahrenheit;
+        value["rate"] = segment.rateFahrenheitPerHour;
+        value["unit"] = "F";
         value["durationMinutes"] = segment.durationMinutes;
     }
     String json;
@@ -250,8 +490,11 @@ void KilnWebServer::handleProfileSave() {
         const String prefix = "segment" + String(index) + "_";
         copyArgument(server_, (prefix + "name").c_str(), profile.segments[index].name, sizeof(profile.segments[index].name));
         profile.segments[index].type = segmentTypeFromName(server_.arg(prefix + "type"));
-        profile.segments[index].targetCelsius = server_.arg(prefix + "targetCelsius").toFloat();
-        profile.segments[index].rateCelsiusPerHour = server_.arg(prefix + "rateCelsiusPerHour").toFloat();
+        if (!convertInputToFahrenheit(server_.arg(prefix + "value"), server_.arg(prefix + "unit"), profile.segments[index].targetFahrenheit, false) ||
+            !convertInputToFahrenheit(server_.arg(prefix + "rate"), server_.arg(prefix + "unit"), profile.segments[index].rateFahrenheitPerHour, true)) {
+            server_.send(400, "application/json", "{\"ok\":false,\"error\":\"value and unit are required\"}");
+            return;
+        }
         profile.segments[index].durationMinutes = server_.arg(prefix + "durationMinutes").toInt();
     }
     const HeatingProfileRepositoryError result = profiles_.save(profile, profile.id != 0);
@@ -298,8 +541,12 @@ void KilnWebServer::handleProfileImport() {
         String defaultName = String(segmentTypeName(profile.segments[index].type)) + " " + String(index + 1);
         strncpy(profile.segments[index].name, sourceSegment["name"] | defaultName.c_str(), sizeof(profile.segments[index].name) - 1);
         profile.segments[index].name[sizeof(profile.segments[index].name) - 1] = '\0';
-        profile.segments[index].targetCelsius = sourceSegment["targetCelsius"] | 0.0F;
-        profile.segments[index].rateCelsiusPerHour = sourceSegment["rateCelsiusPerHour"] | 0.0F;
+        const String unit = sourceSegment["unit"] | "";
+        if (!convertInputToFahrenheit(String(sourceSegment["value"] | 0.0F), unit, profile.segments[index].targetFahrenheit, false) ||
+            !convertInputToFahrenheit(String(sourceSegment["rate"] | 0.0F), unit, profile.segments[index].rateFahrenheitPerHour, true)) {
+            server_.send(400, "application/json", "{\"ok\":false,\"error\":\"value, rate, and unit are required\"}");
+            return;
+        }
         profile.segments[index].durationMinutes = sourceSegment["durationMinutes"] | 0U;
     }
     const HeatingProfileRepositoryError result = profiles_.save(profile, false);
@@ -339,7 +586,12 @@ void KilnWebServer::handleMode() {
 }
 
 void KilnWebServer::handleTarget() {
-    controller_.setTargetCelsius(server_.arg("celsius").toFloat());
+    float targetFahrenheit = 0.0F;
+    if (!convertInputToFahrenheit(server_.arg("value"), server_.arg("unit"), targetFahrenheit, false)) {
+        server_.send(400, "application/json", "{\"ok\":false,\"error\":\"value and unit are required\"}");
+        return;
+    }
+    controller_.setTargetFahrenheit(targetFahrenheit);
     server_.send(200, "application/json", "{\"ok\":true}");
 }
 

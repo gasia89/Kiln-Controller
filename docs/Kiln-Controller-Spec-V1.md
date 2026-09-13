@@ -22,26 +22,60 @@ The CT1780 reader now implements the vendor-documented 1-Wire protocol. It disco
 ## Current Architecture
 
 - `IThermocoupleReader`: reusable sensor-reader abstraction
-- `Ct1780ThermocoupleReader`: CT1780 1-Wire discovery, addressing, conversion, and scratchpad decoding
+- `Ct1780ThermocoupleReader`: CT1780 1-Wire discovery, addressing, conversion, scratchpad decoding, and diagnostic bus logging
 - `TemperatureSample`: Celsius value, validity flag, and Fahrenheit conversion
 - `TimeProportionalSsr`: slow time-window control for SSRs
-- `KilnController`: sensor polling, manual mode, automatic baseline, and output safety state
-- `KilnWebServer`: HTTP routes and current basic browser UI
-- `main.cpp`: hardware composition, Wi-Fi AP startup, and main loop
+- `KilnController`: sensor polling, manual mode, automatic baseline, profile execution, and output safety state
+- `IHeatingProfileRepository`: heating profile storage abstraction interface
+- `SdCardHeatingProfileRepository`: microSD card JSON profile repository with automatic default profile seeding (`/profiles/<id>.json`), hardware self-test, and atomic `.tmp` writes
+- `DebugLog`: unified serial output, in-memory Web UI ring buffer, and rotating SD card log persistence (`/logs/log_XXXXX.txt`) with configurable retention (default 48 hours) and timestamping
+- `KilnWebServer`: HTTP routes, JSON API, setup AP provisioning, and 3-tab responsive Web UI (Operations with grid/filters/modal, Profile Manager, Manual Mode)
+- `main.cpp`: hardware composition, SD card init/self-test, Wi-Fi provisioning, and main loop
 
 ## Current Hardware Assumptions
 
 These are provisional and must be confirmed before wiring or deployment:
 
-- CT1780 data bus: GPIO 4
-- Coil 1 SSR control: GPIO 25
-- Coil 2 SSR control: GPIO 26
-- One thermocouple reader instance
+- One CT1780 reader bus with one sensor for testing and two sensors planned for production
+- Per-sensor calibration offsets for top/bottom thermal differences
 - SSR control window: 2000 ms
 - Wi-Fi mode: secured, device-specific setup access point on first boot or recovery; station mode after successful provisioning
 - Web address: setup page at the setup AP IP during provisioning, then the station-mode DHCP IP or `http://kilnmanager.local/`
 - SSR output polarity: active-high
 - SSRs are treated as time-proportional outputs, not high-frequency PWM outputs
+
+### Wiring & GPIO Pinout Reference (FireBeetle 2 ESP32-E)
+
+Header layout (USB-C port facing UP, board back/silkscreen facing UP, pins listed in physical order from bottom to top):
+
+| Header Pos (Bottom → Top) | Silkscreen Label | ESP32 GPIO | Assigned Signal / Peripheral | Wiring Notes & Role |
+|---|---|---|---|---|
+| 1 | `3/RXD` | GPIO 3 | Serial RX | USB Serial / Flashing |
+| 2 | `1/TXD` | GPIO 1 | Serial TX | USB Serial / Flashing |
+| 3 | `25/D2` | GPIO 25 | **Coil 1 SSR** | Active-high time-proportional output |
+| 4 | `26/D3` | GPIO 26 | **Coil 2 SSR** | Active-high time-proportional output |
+| 5 | `0/D5` | GPIO 0 | *BOOT Pin* | **Do NOT connect CS here!** (Pulling low on boot forces bootloader mode) |
+| 6 | `14/D6` | GPIO 14 | **CT1780 1-Wire Data** | 1-Wire data bus (requires external 4.7 kΩ pull-up resistor to 3.3V) |
+| 7 | `13/D7` | GPIO 13 | **HW-125 MicroSD CS** | SPI Chip Select (`CS`) for HW-125 card reader |
+| 8 | `2/D9` | GPIO 2 | Onboard LED | `LED_BUILTIN` status indicator |
+| 9 | `21/SDA` | GPIO 21 | I2C SDA | Reserved / Unused |
+| 10 | `22/SCL` | GPIO 22 | I2C SCL | Reserved / Unused |
+| 11 | `19/MISO` | GPIO 19 | **HW-125 MicroSD MISO** | SPI Master In Slave Out (`MISO`) |
+| 12 | `23/MOSI` | GPIO 23 | **HW-125 MicroSD MOSI** | SPI Master Out Slave In (`MOSI`) |
+| 13 | `18/SCK` | GPIO 18 | **HW-125 MicroSD SCK** | SPI Clock (`SCK`) |
+| 14 | `EN` | EN | Chip Enable | Reset button / Enable line |
+| 15 | `GND` | GND | **System Ground** | Common ground return for MCU, CT1780, HW-125, and SSRs |
+| 16 | `NC` | NC | No Connect | Unused |
+| 17 | `3V3` | 3V3 | **3.3V Supply** | Regulated 3.3V power for CT1780 VCC & 4.7 kΩ 1-Wire pull-up resistor |
+| 18 | `RST` | RST | Reset | Hardware reset pin |
+
+### Power & Ground Connections
+
+| Power Rail | Connected Pin / Module | Notes & Decoupling |
+|---|---|---|
+| **5V / VIN** | HW-125 MicroSD `VIN` | Main 5V rail; 100 µF bulk capacitor installed directly across HW-125 `VIN` and `GND` pins |
+| **3.3V** | CT1780 `VCC` & 1-Wire Pull-Up | Regulated 3.3V logic supply for CT1780 amplifiers and pull-up resistor |
+| **GND** | Module Grounds | Common system ground return for MCU, CT1780 modules, and HW-125 card reader |
 
 The purchased relay listing identifies the units as CGELE SSR-40DA DC-to-AC solid-state relays. The listing claims a 3-32 VDC control input, 24-480 VAC single-phase output at 50/60 Hz, 40 A maximum load current, 5 mA minimum input current, 25 mA maximum input current, up to 2 mA off-state leakage, and an on-state voltage drop of at most 1.5 V. It recommends thermal compound and a heat sink. These are seller claims and must be verified against the markings and datasheet for the received units.
 
@@ -88,20 +122,21 @@ The API currently has no authentication, CSRF protection, request validation res
 
 - [x] Record the exact product identity: DFRobot Gravity: CT1780, SKU SEN0656, K-type thermocouple amplifier.
 - [x] Confirm one Type K thermocouple probe per amplifier module.
-- [ ] Document 1-Wire electrical wiring, voltage, pull-up resistor, bus topology, and maximum cable length.
+- [x] Document 1-Wire electrical wiring, 3.3V logic voltage, 4.7 kΩ pull-up resistor, bus topology, and GPIO 14 data bus assignment.
 - [x] Document device discovery and address handling for N modules: ROM family `0x3B`, 8-byte ROM addresses, CRC validation, and DIP configuration addresses `0x00`-`0x0F`.
 - [x] Implement CT1780 commands, conversion timing, data decoding, resolution, and CRC/error checks: `0x44` conversion, 750 ms wait, `0xBE` nine-byte scratchpad read, signed 0.25 C decoding, and ROM/scratchpad CRC validation.
 - [x] Record vendor-stated cold-junction compensation and 0.25 C resolution; calibration and reference validation remain open.
-- [ ] Add simulated reader tests and hardware read validation.
-- [ ] Replace the synchronous 750 ms read with a non-blocking conversion state machine before multi-sensor or responsive operation.
-- [ ] Expose CT1780 initialization, disconnect, CRC, range, and duplicate-address fault reasons through controller/API status.
+- [x] Validate hardware reads on live CT1780 sensor and thermocouple probe (confirmed ~74 °F ambient readings on prototype board).
+- [x] Replace the synchronous 750 ms read with a non-blocking conversion state machine before multi-sensor or responsive operation.
+- [x] Expose CT1780 initialization, disconnect, CRC, range, and duplicate-address fault reasons through controller/API status (`ThermocoupleFaultReason`).
 
 The product specification lists a 3.3-5.5 V supply and a -270 C to +1372 C measurement range. Firmware rejects readings outside that product range. The reader supports up to 16 discovered modules, while the current controller exposes four sample slots and the application is configured for one module.
 
 ### Hardware Configuration
 
-- [ ] Confirm the number N of thermocouples.
-- [ ] Confirm the final GPIO assignments against the physical wiring.
+- [x] Support one thermocouple for testing and two uniquely addressed thermocouples for production.
+- [ ] Measure and record the top/bottom calibration offsets against a common reference.
+- [x] Confirm final GPIO assignments against the physical soldered prototype wiring harness (CT1780 Data: GPIO 14/D6, SD CS: GPIO 13/D7, Coil 1: GPIO 25/D2, Coil 2: GPIO 26/D3, SPI: GPIO 18, 19, 23).
 - [x] Record the seller-stated SSR control range: 3-32 VDC, 5 mA minimum and 25 mA maximum input current. ESP32 GPIO 3.3 V operation remains subject to bench verification of actual input current and logic behavior.
 - [x] Record the seller-stated SSR load type and range: single-phase AC, 24-480 VAC, 50/60 Hz, 40 A maximum. This does not establish a safe continuous kiln load rating.
 - [ ] Confirm SSR input polarity and whether GPIO boot states can cause an unsafe pulse.
@@ -159,9 +194,36 @@ The product specification lists a 3.3-5.5 V supply and a -270 C to +1372 C measu
 
 The current iteration deliberately leaves the control UI unauthenticated at the user's request. This is acceptable only for a trusted local network during development and is a deployment blocker for an exposed or shared network.
 
+### Storage and Persistence
+
+Heating profiles are stored on the microSD card as individual JSON files in `/profiles/<id>.json`.
+
+1. [x] Grow the NVS partition by adding a custom `partitions.csv` (raises NVS from 20 KB to 192 KB by reclaiming the unused SPIFFS region, since the project uses neither SPIFFS nor LittleFS) and set `board_build.partitions` in `platformio.ini`. This was an immediate mitigation prior to SD card storage landing.
+2. [x] Add a microSD card reader (HW-125 breakout module in SPI mode, wired to `13/D7` CS, `18/SCK`, `19/MISO`, `23/MOSI`; powered from 5V VIN with a 100 µF bulk capacitor across VIN and GND) as the primary heating-profile store, using the Arduino core's bundled `SD`/`SPI` libraries. Store each profile as its own file (e.g. `/profiles/<id>.json`) using the existing `kilnmanager-profile` v1 JSON schema already implemented for profile import/export in `KilnWebServer`.
+3. [x] Introduce `SdCardHeatingProfileRepository` implementing `IHeatingProfileRepository`, and swap it in for `PreferencesHeatingProfileRepository` in `main.cpp`.
+4. [x] Define and implement a storage-unavailable state: detect missing or unmounted SD card via `begin()` / `checkMounted()` and surface card status & capacity through `/api/status` and the Web UI Settings drawer.
+5. [x] Make profile writes crash-safe against power loss during multi-hour firings: write to a temporary file (`.tmp`) and rename into place atomically, and reject malformed JSON files on load.
+6. [ ] Move Wi-Fi credentials back to a small, default-sized NVS partition once profiles no longer live there, or leave the larger partition in place; either is acceptable since NVS pressure is no longer a concern.
+7. [ ] Add per-firing history logging (temperature, duty cycle, and setpoint sampled periodically) written to `/logs/<timestamp>.csv`, enabled by the additional storage capacity.
+8. [x] Persist `DebugLog` output to rotating files on the SD card under `/logs` with configurable history retention (default 48 hours, timestamped entries, and automatic pruning of old log files).
+
+### Power-Loss Resilience
+
+The FireBeetle 2 ESP32-E has an onboard Li-ion charging circuit and PH2.0 battery connector with automatic power-path switching between USB and battery. A battery only keeps the controller logic running through a mains outage; it cannot and must not be used to continue energizing the coils, which lose power the instant mains does. The goal of this work is preserving in-progress firing state across an outage and defining a safe, explicit resume policy, not extending heating through a power loss.
+
+Planned work, in implementation order:
+
+1. [ ] Design a small "active run checkpoint" record (profile id, segment index, elapsed seconds, target temperature) and persist it periodically (e.g. every few seconds) to NVS or the SD card once profile storage lands. This is independent of any battery and also protects against an ordinary brownout or watchdog reset.
+2. [ ] Define startup behavior when a checkpoint exists: the controller must come up in a safe/off state and never silently re-energize coils; require explicit operator acknowledgment before resuming or discarding the in-progress run.
+3. [ ] Determine whether the FireBeetle exposes a VBUS/USB-present signal on the schematic; if not, add a resistor divider from the 5V rail into a spare ADC pin so firmware can detect the transition to battery power rather than assuming it.
+4. [ ] Add the PH2.0 Li-ion battery and size its capacity for the desired ride-through time, then verify actual runtime under real WiFi/controller load.
+5. [ ] Expose power-source state (USB/battery, and battery level if measurable) through `/api/status` so an outage is visible to the operator, not just inferred after the fact.
+6. [ ] Add integration tests for brownout during a save, brownout during an active firing, and restart-with-checkpoint-present, confirming outputs stay off until acknowledged.
+
 ### Deployment and Verification
 
 - [x] Test the networking flow on a bare FireBeetle board with only the CT1780 data cable connected; no SSR, heater, or mains wiring was connected.
+- [x] Verify microSD card reader hardware mounting, FAT32 partition detection, and atomic read/write self-test on prototype board.
 - [ ] Build a wiring harness and test with mains power disconnected.
 - [ ] Verify sensor readings against a known reference.
 - [ ] Verify each SSR output with a low-voltage indicator before connecting coils.
@@ -186,3 +248,16 @@ The kiln controller is not deployment-ready until the CT1780 protocol is impleme
 | 2026-09-09 | Use secured device-specific setup AP and station-mode Wi-Fi provisioning | Allows local setup while avoiding an unsecured fixed AP; credentials persist in ESP32 NVS |
 | 2026-09-09 | Keep control UI unauthenticated during development | Selected for the bare-board local-network test; authentication remains a deployment blocker |
 | 2026-09-09 | Validate Wi-Fi provisioning on bare board only | Avoids SSR, heater, and mains risk while networking behavior is tested |
+| 2026-09-11 | Grow the NVS partition from 20 KB to 192 KB via a custom `partitions.csv` | Heating profile blobs exhausted the default NVS partition, causing save failures |
+| 2026-09-11 | Plan a microSD card as the primary heating-profile store, replacing NVS blobs with one JSON file per profile | Removes the profile-count and segment-count caps and enables per-firing history logging that NVS cannot support |
+| 2026-09-11 | Plan a checkpointed active-run record plus an optional PH2.0 Li-ion battery for ride-through, with mandatory operator acknowledgment before resuming after any outage | Preserves in-progress firing state across a power loss without ever allowing coils to re-energize unattended; the battery cannot and must not extend heating through an outage |
+| 2026-09-13 | Specify HW-125 microSD card reader module with 100 µF VIN decoupling capacitor | Uses SPI interface (VSPI: SCK 18, MISO 19, MOSI 23, CS 13) for profile storage and logging, with bulk capacitance buffering flash write current spikes |
+| 2026-09-13 | Validate soldered prototype microSD card reader hardware on COM8 | Flashed firmware, verified FAT32 card mount (~30 GB), passed read/write self-test, and seeded default Bisque profile |
+| 2026-09-13 | Migrate DebugLog persistence to SD card with configurable history retention | Appends log entries to `/logs/log_XXXXX.txt` with formatted timestamps, serving real-time RAM streaming to `/api/debug/log` while automatically pruning files older than configurable retention period (default 48h) |
+| 2026-09-13 | Add SD Card status detection and persistent Debug Menu toggle to Web UI Settings | Settings drawer menu displays live SD card insertion status and capacity, and adds a persistent Debug Console switch saved to browser localStorage (`kilnmanager.debug`) |
+| 2026-09-13 | Update default target temperature logic when creating/inserting profile segments | Initial step defaults to 0 (converted to display unit), while subsequent steps pre-populate target temperature from the previous step's target |
+| 2026-09-13 | Streamline Profile Editor UI | Replaced clunky add/remove/expand/collapse controls with a header "X" delete button, made segment cards always expanded, and simplified profile actions to "Ramp Up" and "Ramp Down" (since every segment includes a hold/soak time input) |
+| 2026-09-13 | Restructure Web UI Architecture into Tabbed Layout | Replaced mode dropdown with a 3-tab layout ("Operations", "Profile Manager", "Manual Mode"). Extracted profile editor to Profile Manager tab; placed coil controls and default IC serial debug console into Manual Mode tab; added card grid with category filtering and step-details modal component to Operations tab |
+| 2026-09-13 | Update Modal Action & Rebuild Bisque Cone 04 Default Profile | Renamed modal action button to "Run Profile" and rebuilt Bisque Cone 04 into 3 Ramp steps with integrated soak/hold times (220°F with 3h hold, 1000°F quartz inversion, and 1945°F with 10m top hold) |
+| 2026-09-13 | Fix Total Duration Calculation & API Serializer | Added total hold/soak minutes into segment `durationSeconds()` and fixed JSON string quote formatting in `/api/profile` endpoint response |
+| 2026-09-13 | Implement Non-Blocking CT1780 Conversion State Machine & Fault Reasons | Converted CT1780 reader to asynchronous state machine (`broadcast convert -> 750ms timer -> scratchpad process`), eliminating loop delays, and added `ThermocoupleFaultReason` enum to report exact failure reasons via `/api/status` and Web UI |

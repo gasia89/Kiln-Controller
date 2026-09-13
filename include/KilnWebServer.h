@@ -2,17 +2,20 @@
 
 #include <WebServer.h>
 #include "KilnController.h"
-#include "IHeatingProfileRepository.h"
+#include "SdCardHeatingProfileRepository.h"
 #include "WiFiProvisioningManager.h"
 
 class KilnWebServer final {
 public:
-    KilnWebServer(KilnController& controller, WiFiProvisioningManager& wifi, IHeatingProfileRepository& profiles);
+    KilnWebServer(KilnController& controller, WiFiProvisioningManager& wifi, SdCardHeatingProfileRepository& profiles);
     void begin();
     void handleClient();
 
 private:
     void sendStatus();
+#if KILN_DEBUG
+    void sendDebugLog();
+#endif
     void sendProfiles();
     void sendProfile();
     void sendProfileExport();
@@ -34,6 +37,6 @@ private:
 
     KilnController& controller_;
     WiFiProvisioningManager& wifi_;
-    IHeatingProfileRepository& profiles_;
+    SdCardHeatingProfileRepository& profiles_;
     WebServer server_{80};
 };

@@ -1,4 +1,5 @@
 #include "WiFiProvisioningManager.h"
+#include "DebugLog.h"
 
 #include <ESPmDNS.h>
 #include <Preferences.h>
@@ -45,21 +46,22 @@ void WiFiProvisioningManager::update() {
     if (state_ == State::Connecting) {
         if (WiFi.status() == WL_CONNECTED) {
             MDNS.begin(kHostName);
+            configTime(0, 0, "pool.ntp.org", "time.nist.gov");
             setupApDisableAtMs_ = setupApActive_ ? now + 5000 : 0;
             state_ = State::Connected;
             stateChangedAtMs_ = now;
-            Serial.print("Kiln Manager connected. Station IP: ");
-            Serial.println(WiFi.localIP());
+            debugLog.print("Kiln Manager connected. Station IP: ");
+            debugLog.println(WiFi.localIP().toString());
             return;
         }
         if (now - stateChangedAtMs_ >= kConnectionTimeoutMs) {
             startAccessPoint(State::RecoveryAccessPoint);
-            Serial.print("Kiln Manager connection failed. Recovery SSID: ");
-            Serial.println(setupSsid_);
-            Serial.print("Kiln Manager recovery password: ");
-            Serial.println(setupPassword_);
-            Serial.print("Kiln Manager recovery IP: ");
-            Serial.println(WiFi.softAPIP());
+            debugLog.print("Kiln Manager connection failed. Recovery SSID: ");
+            debugLog.println(setupSsid_);
+            debugLog.print("Kiln Manager recovery password: ");
+            debugLog.println(setupPassword_);
+            debugLog.print("Kiln Manager recovery IP: ");
+            debugLog.println(WiFi.softAPIP().toString());
         }
         return;
     }

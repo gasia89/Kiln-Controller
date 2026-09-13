@@ -1,0 +1,11 @@
+# Name,   Type, SubType, Offset,   Size,     Flags
+# Custom partition table for the FireBeetle 2 (4MB flash).
+# The stock Arduino "default" table only reserves 0x5000 (20KB) for NVS,
+# which is too small to hold several ~1KB heating profile records plus
+# Wi-Fi credentials once NVS overhead/fragmentation is accounted for.
+# This table borrows the unused SPIFFS space (this project uses neither
+# SPIFFS nor LittleFS) to grow NVS to 192KB.
+nvs,      data, nvs,     0x9000,   0x30000,
+otadata,  data, ota,     0x39000,  0x2000,
+app0,     app,  ota_0,   0x40000,  0x180000,
+app1,     app,  ota_1,   0x1C0000, 0x180000,

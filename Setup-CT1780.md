@@ -24,6 +24,7 @@ The product specification lists a 3.3-5.5 V supply, -270 C to +1372 C measuremen
 - Added conversion, 750 ms wait, scratchpad read, signed temperature decoding, and product-range validation.
 - Added DIP address extraction and duplicate-address rejection.
 - Added requested-device-count validation during initialization.
+- Added per-sensor Fahrenheit calibration offsets for top/bottom installation differences.
 - Kept invalid reads as invalid samples so automatic heating remains disabled.
 - Cleared all samples before initialization so failed startup cannot reuse stale readings.
 
@@ -46,16 +47,18 @@ Before connecting kiln power:
 2. Connect one CT1780 module and verify its supply voltage and idle data-line level.
 3. Build with `pio run`.
 4. Upload only after the no-load wiring check passes.
-5. Confirm serial startup and `/api/status` show one valid sensor.
+5. Confirm serial startup and `/api/status` show the configured number of valid sensors.
 6. Compare the reading with a known reference at ambient temperature.
 7. Disconnect the sensor and confirm the sample becomes invalid and automatic outputs remain off.
 8. Reconnect the sensor and confirm valid readings recover.
-9. Add additional modules one at a time, using unique DIP addresses, and verify each ROM/configuration address pair.
-10. Test the low and high application limits without kiln power before enabling automatic control.
+9. Add the production second module one at a time, using unique DIP addresses, set `kThermocoupleCount` to `2`, and verify each ROM/configuration address pair.
+10. Calibrate both installed sensors against a common reference, then enter the measured Fahrenheit corrections at their CT1780 DIP-address indexes in `kThermocoupleOffsetsFahrenheit` before relying on top/bottom comparisons.
+11. Test the low and high application limits without kiln power before enabling automatic control.
 
 ## Known limitations and remaining gaps
 
 - Each read is synchronous and blocks for up to 750 ms. This is acceptable for initial one-sensor bring-up but should be replaced with a non-blocking conversion state machine before multi-sensor or responsive web operation.
+- The controller uses the hottest valid calibrated sensor for heating decisions. This is intentionally conservative, but it does not detect a failed sensor that reports a plausible temperature; independent over-temperature protection remains required.
 - The existing controller exposes a maximum of four sample slots even though the CT1780 bus supports up to 16 modules.
 - `TemperatureSample` reports validity but not the failure reason. A later safety pass should expose initialization, CRC, disconnect, and range faults explicitly.
 - The vendor materials do not specify a definitive pull-up resistor value, maximum cable length, or a full electrical timing budget. These must be measured or confirmed before a permanent installation.

@@ -15,14 +15,16 @@ bool isValidSegmentType(HeatingSegmentType type) {
 }
 }
 
-float HeatingSegment::durationSeconds(float startingTemperatureCelsius) const {
+float HeatingSegment::durationSeconds(float startingTemperatureFahrenheit) const {
+    const float holdSeconds = static_cast<float>(durationMinutes) * 60.0F;
     if (type == HeatingSegmentType::Soak) {
-        return static_cast<float>(durationMinutes) * 60.0F;
+        return holdSeconds;
     }
-    if (rateCelsiusPerHour <= 0.0F || !isfinite(rateCelsiusPerHour)) {
-        return 0.0F;
+    if (rateFahrenheitPerHour <= 0.0F || !isfinite(rateFahrenheitPerHour)) {
+        return holdSeconds;
     }
-    return fabsf(targetCelsius - startingTemperatureCelsius) / rateCelsiusPerHour * kSecondsPerHour;
+    const float rampSeconds = fabsf(targetFahrenheit - startingTemperatureFahrenheit) / rateFahrenheitPerHour * kSecondsPerHour;
+    return rampSeconds + holdSeconds;
 }
 
 HeatingProfileValidationResult HeatingProfile::validate() const {
@@ -39,7 +41,7 @@ HeatingProfileValidationResult HeatingProfile::validate() const {
         return {HeatingProfileValidationError::TooManySegments, HeatingProfileLimits::kMaxSegments};
     }
 
-    float startingTemperatureCelsius = 0.0F;
+    float startingTemperatureFahrenheit = 32.0F;
     float totalDurationSecondsValue = 0.0F;
     for (size_t index = 0; index < segmentCount; ++index) {
         const HeatingSegment& segment = segments[index];
@@ -49,21 +51,21 @@ HeatingProfileValidationResult HeatingProfile::validate() const {
         if (!isValidSegmentType(segment.type)) {
             return {HeatingProfileValidationError::InvalidSegmentType, index};
         }
-        if (!isfinite(segment.targetCelsius) || segment.targetCelsius < 0.0F || segment.targetCelsius > HeatingProfileLimits::kMaximumTemperatureCelsius) {
+        if (!isfinite(segment.targetFahrenheit) || segment.targetFahrenheit < 32.0F || segment.targetFahrenheit > HeatingProfileLimits::kMaximumTemperatureFahrenheit) {
             return {HeatingProfileValidationError::InvalidTarget, index};
         }
         if (segment.type == HeatingSegmentType::Soak) {
             if (segment.durationMinutes == 0 || segment.durationMinutes > HeatingProfileLimits::kMaximumSoakMinutes) {
                 return {HeatingProfileValidationError::InvalidSoakDuration, index};
             }
-            if (index == 0 || fabsf(segment.targetCelsius - segments[index - 1].targetCelsius) > 0.01F) {
+            if (index == 0 || fabsf(segment.targetFahrenheit - segments[index - 1].targetFahrenheit) > 0.01F) {
                 return {HeatingProfileValidationError::SoakMustFollowSegment, index};
             }
-        } else if (!isfinite(segment.rateCelsiusPerHour) || segment.rateCelsiusPerHour <= 0.0F || segment.rateCelsiusPerHour > HeatingProfileLimits::kMaximumRampRateCelsiusPerHour) {
+        } else if (!isfinite(segment.rateFahrenheitPerHour) || segment.rateFahrenheitPerHour <= 0.0F || segment.rateFahrenheitPerHour > HeatingProfileLimits::kMaximumRampRateFahrenheitPerHour) {
             return {HeatingProfileValidationError::InvalidRampRate, index};
         }
 
-        const float segmentDurationSeconds = segment.durationSeconds(startingTemperatureCelsius);
+        const float segmentDurationSeconds = segment.durationSeconds(startingTemperatureFahrenheit);
         if (!isfinite(segmentDurationSeconds) || segmentDurationSeconds <= 0.0F) {
             return {HeatingProfileValidationError::InvalidSegmentOrder, index};
         }
@@ -71,7 +73,7 @@ HeatingProfileValidationResult HeatingProfile::validate() const {
         if (totalDurationSecondsValue > HeatingProfileLimits::kMaximumDurationSeconds) {
             return {HeatingProfileValidationError::ProfileTooLong, index};
         }
-        startingTemperatureCelsius = segment.targetCelsius;
+        startingTemperatureFahrenheit = segment.targetFahrenheit;
     }
 
     return {};
@@ -79,10 +81,10 @@ HeatingProfileValidationResult HeatingProfile::validate() const {
 
 float HeatingProfile::totalDurationSeconds() const {
     float totalDurationSecondsValue = 0.0F;
-    float startingTemperatureCelsius = 0.0F;
+    float startingTemperatureFahrenheit = 32.0F;
     for (size_t index = 0; index < segmentCount && index < HeatingProfileLimits::kMaxSegments; ++index) {
-        totalDurationSecondsValue += segments[index].durationSeconds(startingTemperatureCelsius);
-        startingTemperatureCelsius = segments[index].targetCelsius;
+        totalDurationSecondsValue += segments[index].durationSeconds(startingTemperatureFahrenheit);
+        startingTemperatureFahrenheit = segments[index].targetFahrenheit;
     }
     return totalDurationSecondsValue;
 }

@@ -6,6 +6,9 @@
 namespace {
 constexpr char kNamespace[] = "profiles";
 constexpr size_t kKeyLength = 12;
+
+float fahrenheitFromCelsius(float celsius) { return (celsius * 9.0F / 5.0F) + 32.0F; }
+float fahrenheitRateFromCelsius(float celsiusPerHour) { return celsiusPerHour * 9.0F / 5.0F; }
 }
 
 HeatingProfileRepositoryError PreferencesHeatingProfileRepository::list(HeatingProfile* profiles, size_t capacity, size_t& count) {
@@ -102,7 +105,22 @@ bool PreferencesHeatingProfileRepository::readSlot(Preferences& preferences, siz
     if (preferences.getBytes(key, &profile, sizeof(HeatingProfile)) != sizeof(HeatingProfile)) {
         return false;
     }
-    return profile.id != 0 && profile.segmentCount > 0 && profile.segmentCount <= HeatingProfileLimits::kMaxSegments && profile.name[0] != '\0';
+    if (profile.id == 0 || profile.segmentCount == 0 || profile.segmentCount > HeatingProfileLimits::kMaxSegments || profile.name[0] == '\0') {
+        return false;
+    }
+
+    char versionKey[kKeyLength] = {};
+    snprintf(versionKey, sizeof(versionKey), "v%u", static_cast<unsigned>(slot));
+    const uint8_t version = preferences.getUChar(versionKey, 0);
+    if (version == 1) {
+        for (size_t index = 0; index < profile.segmentCount; ++index) {
+            profile.segments[index].targetFahrenheit = fahrenheitFromCelsius(profile.segments[index].targetFahrenheit);
+            profile.segments[index].rateFahrenheitPerHour = fahrenheitRateFromCelsius(profile.segments[index].rateFahrenheitPerHour);
+        }
+    } else if (version != kRecordVersion) {
+        return false;
+    }
+    return true;
 }
 
 bool PreferencesHeatingProfileRepository::writeSlot(Preferences& preferences, size_t slot, const HeatingProfile& profile) {

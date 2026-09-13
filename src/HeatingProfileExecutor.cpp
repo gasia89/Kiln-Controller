@@ -2,8 +2,8 @@
 
 #include <math.h>
 
-bool HeatingProfileExecutor::start(const HeatingProfile& profile, float startingTemperatureCelsius, uint32_t nowMs) {
-    if (!profile.validate().valid() || !isfinite(startingTemperatureCelsius)) {
+bool HeatingProfileExecutor::start(const HeatingProfile& profile, float startingTemperatureFahrenheit, uint32_t nowMs) {
+    if (!profile.validate().valid() || !isfinite(startingTemperatureFahrenheit)) {
         state_ = HeatingProfileRunState::Invalid;
         return false;
     }
@@ -11,7 +11,7 @@ bool HeatingProfileExecutor::start(const HeatingProfile& profile, float starting
     profile_ = profile;
     state_ = HeatingProfileRunState::Running;
     segmentIndex_ = 0;
-    startingTemperatureCelsius_ = startingTemperatureCelsius;
+    startingTemperatureFahrenheit_ = startingTemperatureFahrenheit;
     runStartMs_ = nowMs;
     segmentStartMs_ = nowMs;
     pausedElapsedMs_ = 0;
@@ -53,11 +53,11 @@ void HeatingProfileExecutor::stop() {
 HeatingProfileRunState HeatingProfileExecutor::state() const { return state_; }
 size_t HeatingProfileExecutor::segmentIndex() const { return segmentIndex_; }
 
-float HeatingProfileExecutor::targetCelsius() const {
+float HeatingProfileExecutor::targetFahrenheit() const {
     if (segmentIndex_ >= profile_.segmentCount) {
         return 0.0F;
     }
-    return profile_.segments[segmentIndex_].targetCelsius;
+    return profile_.segments[segmentIndex_].targetFahrenheit;
 }
 
 uint32_t HeatingProfileExecutor::elapsedSeconds(uint32_t nowMs) const {
@@ -73,9 +73,9 @@ uint32_t HeatingProfileExecutor::remainingSeconds(uint32_t nowMs) const {
 const HeatingProfile& HeatingProfileExecutor::profile() const { return profile_; }
 
 float HeatingProfileExecutor::segmentStartingTemperature() const {
-    float temperature = startingTemperatureCelsius_;
+    float temperature = startingTemperatureFahrenheit_;
     for (size_t index = 0; index < segmentIndex_; ++index) {
-        temperature = profile_.segments[index].targetCelsius;
+        temperature = profile_.segments[index].targetFahrenheit;
     }
     return temperature;
 }
@@ -89,10 +89,10 @@ float HeatingProfileExecutor::segmentDurationSeconds() const {
 
 float HeatingProfileExecutor::totalDurationSeconds() const {
     float total = 0.0F;
-    float startingTemperature = startingTemperatureCelsius_;
+    float startingTemperature = startingTemperatureFahrenheit_;
     for (size_t index = 0; index < profile_.segmentCount; ++index) {
         total += profile_.segments[index].durationSeconds(startingTemperature);
-        startingTemperature = profile_.segments[index].targetCelsius;
+        startingTemperature = profile_.segments[index].targetFahrenheit;
     }
     return total;
 }
