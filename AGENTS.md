@@ -6,6 +6,8 @@ The canonical workspace instructions are in `.github/copilot-instructions.md`. K
 - Framework: Arduino on PlatformIO.
 - Keep sensor transport, temperature conversion, kiln control, and HTTP presentation separate.
 - Outputs must default to off and remain off when no valid thermocouple reading exists.
+- Route every heating decision through `SafetyMonitor` via `KilnController`; latched safety faults must block all output until deliberately cleared.
 - Do not treat ordinary AC SSR drive as high-frequency PWM; use time-proportional windows.
+- Drive both phase SSR control outputs from one shared request; never bridge the mains phases or allow independent relay commands.
 - Keep the Gravity CT1780 1-Wire implementation aligned with its hardware documentation and require live validation before kiln operation.
 - Do not prompt for git actions such as commit, push, branch creation, reset, or checkout. Wait for the user to explicitly request them.

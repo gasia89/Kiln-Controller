@@ -1,0 +1,138 @@
+# KilnManager Remaining Work
+
+Compiled 2026-12-13 from `Kiln-Controller-Spec-V1.md`, `Kiln-Remote-Spec-V1.md`, the uncommitted working tree, and the sibling `../KilnRemote` project.
+
+## Status Summary
+
+### Completed (committed)
+
+- CT1780 1-Wire reader: discovery, CRC checks, 0.25 C decoding, duplicate-address rejection, non-blocking conversion state machine, `ThermocoupleFaultReason` in `/api/status`; live ambient read validated.
+- Time-proportional SSR outputs (2000 ms window), outputs default off, no heating without a valid sample.
+- Wi-Fi provisioning: secured setup AP, async scan, NVS credentials, station mode, recovery AP fallback, mDNS; validated on bare board.
+- Heating profiles: model, executor (start/pause/resume/stop), SD card repository with atomic writes and default seeding, import/export.
+- SD card logging with retention, debug console, 3-tab Web UI.
+
+### In flight (uncommitted)
+
+1. **Paired phase-SSR refactor.** `KilnController` now holds one `manualEnabled_`/`manualPower_` applied to GPIO 25 and 26. Web UI, README, spec, and agent instructions are updated. The code looks complete; it hasn't been committed or bench-verified.
+2. **ESP-NOW Phase 1 (controller side).** `EspNowProtocol.h` and `EspNowKilnService` were added and wired into `main.cpp`. Discovery pong, pairing, 1 Hz telemetry, commands, and E-stop are handled. Profile transfer, ClearFaults, and the single-master lock are not.
+3. **Kiln Remote (`../KilnRemote`).** A single 988-line `main.cpp` using DFRobot_GDL (not LVGL), and was not under git (put under git 2026-12-18). It has a fleet grid, a focus view, start/pause/resume/stop, manual power, broadcast E-stop, and channel hopping. The decision log says it was brought up on hardware.
+
+## Remaining Work
+
+### A. Finish and land the in-flight work
+
+- [ ] Put `../KilnRemote` under version control (its own repository, or a folder/env in this one, as spec §5.1 suggests).
+- [ ] Commit the paired-SSR refactor separately from the ESP-NOW work.
+- [ ] Verify with a low-voltage indicator that GPIO 25 and 26 always switch together, including at boot.
+- [x] Mark stale decision-log rows (2026-09-09 independent channels, 2026-09-13 single SSR) as superseded.
+- [x] Move the Phase 3–5 roadmap bullets out of the decision-log table in `Kiln-Remote-Spec-V1.md`.
+
+### B. ESP-NOW correctness and safety bugs (controller + remote)
+
+Fixed 2026-12-13. Verified on hardware 2026-12-18: both boards flashed; the remote paired with the controller (controller reports `espNowPaired` with the remote's MAC, `espNowLinkActive` true from 1 Hz keepalives). Buttons tested on hardware 2026-12-18: START, PAUSE/RESUME, STOP and MANUAL reach the controller. Link drops found and fixed (remote settling on a neighbouring channel; controller modem sleep). The remote gained a manual-power panel (-10/-1/+1/+10) and state-aware PAUSE/RESUME and MANUAL/MAN OFF labels. Retested after the fixes: manual power (step keys, MAN OFF), manual power continuing while the remote was unplugged, and E-STOP all worked. Still to exercise: PAUSE/RESUME on the new firmware and the master lock against a second remote.
+
+
+- [x] Remote sends `PairRequest` to each discovered kiln; the controller persists the master remote in NVS.
+- [x] Single-master lock: control commands only from the paired remote; Stop/E-stop from anyone. `POST /api/espnow/unpair` releases the lock.
+- [x] Remote sends 1 Hz `HeartbeatAck` keepalives to paired kilns.
+- [x] ~~Link-loss failsafe for remote-issued manual power.~~ Removed 2026-12-18 by decision: the controller runs without the remote (Web UI remains a full control path); link loss is status only.
+- [x] `StartProfile` rejects unknown or malformed IDs (`CommandError::ProfileNotFound` / `InvalidPayload`) instead of starting another profile.
+- [x] `ClearFaults` reported `NotSupported` until the fault latch existed; it now clears faults (see C).
+- [x] Packets are queued from the Wi-Fi task and handled on the loop task (the controller was being driven from two tasks). E-stop is latched even if the queue is full.
+- [x] Declared payload length is checked against the received length on both sides.
+- [x] Remote: fixed duplicate kiln slots when a pong arrived for a kiln already in a later slot; sequence numbers now increment.
+- [x] Remote display went blank (backlight on) within a minute or two of showing a live kiln, in both views. Pre-existing (the original firmware does it too). Radio, power, and the panel link were ruled out on hardware; per-pixel text drawing straight to the ST7365P (thousands of address-window commands per card redraw) was the trigger. Cards are now drawn into one shared off-screen canvas (230 x 203, ~93 KB) and pushed in one write; verified 2026-12-18 in both views for 3+ minutes. Also removes the ~0.5 s redraw stall and flicker. The remote's `platformio.ini` now ignores the separate Adafruit GFX/BusIO libraries (DFRobot_GDL bundles its own GFX).
+- [x] Remote layout: titles overlapped their divider lines and "deg F" dropped onto the next line. DFRobot's bundled `setTextSize()` line-feeds when the size changes with the cursor away from x = 0; every size change now comes before `setCursor()`. Units follow the digits' width, bottom-aligned; kiln names are cut to fit beside the state badge and the E-STOP button.
+
+Still open:
+
+- [ ] Hardware test: pairing, rejection by a second remote, unpair, heartbeat loss in manual mode (unplug the remote: power off within 5 s), E-stop.
+- [ ] The remote still requests profile ID `"1"` for StartProfile. Real selection depends on D.
+- [ ] Replace trust-on-first-use auto-pairing with an explicit pair action on the remote's Settings screen (E), and show pairing state on the Web UI.
+- [ ] Telemetry `segmentElapsedSec` currently reports total elapsed; `HeartbeatAck`-based link status isn't shown on the remote yet.
+- [ ] Optional: ESP-NOW encryption (PMK/LMK) for paired peers.
+- [ ] Decide how ESP-NOW and station Wi-Fi share a channel (station mode pins the radio to the router's channel; the remote hops to find it). Test with a router present.
+
+### C. Controller safety and fault handling (deployment blockers)
+
+Done 2026-12-13 (firmware builds; not yet tested on hardware). See the policy table in the controller spec.
+
+- [x] `SafetyMonitor` with a single output gate for every mode.
+- [x] Independent maximum temperature (`kMaxKilnTemperatureFahrenheit`, default 2350 F). Targets and profile segments above it are rejected.
+- [x] Latched faults: over-temperature, sensor failure (after 10 s), uncommanded heating, ineffective heating, abnormal reset. Shown in `/api/status`, a Web UI banner with a confirmed Clear button, and ESP-NOW `faultFlags` / `KilnState::Fault`. `ClearFaults` and `POST /api/faults/clear` are wired up.
+- [x] Manual heating requires valid sensors.
+- [x] Startup: outputs off, nothing auto-resumes, abnormal resets latch a fault.
+- [x] 8 s task watchdog on the loop task.
+- [x] 16 host unit tests for `SafetyMonitor`, all passing (`wsl sh test/run_native_tests.sh`).
+
+Still open:
+
+- [ ] Confirm `kMaxKilnTemperatureFahrenheit` against the kiln's rating (kept at 2350 F for now, decided 2026-12-13).
+- [ ] Bench-test each fault path with the SSR wires disconnected: unplug a thermocouple, lower the max temperature to trip over-temperature, hang the loop to trip the watchdog, then clear.
+- [ ] Tune the stuck-output and ineffective-heating thresholds from real firing data.
+- [ ] Pull-down resistors on GPIO 25/26 so the SSR inputs cannot float during reset.
+- [ ] Remote: a Clear Faults button and a fault-name display (telemetry already carries the bits).
+- [ ] Independent hardware over-temperature cutoff, E-stop, door interlock, contactor, and fusing. Software must not be the only protection.
+
+### D. Wireless profile sync (Remote Phase 4)
+
+- [ ] Implement `ProfileListReq`/`ProfileListResp` on the controller and remote.
+- [ ] Implement chunked `ProfileChunkTx`/`ProfileChunkAck` (128-byte chunks, CRC32) for download and upload, committed through `SdCardHeatingProfileRepository`.
+- [ ] Remote: browse kiln profiles, cache them on the remote SD card (GPIO 5), and push to one or all kilns.
+
+### E. Remote UI remaining (Phases 2–3)
+
+- [ ] Decide between LVGL (as specified, PSRAM double-buffering) and the current DFRobot_GDL immediate-mode drawing. Update the spec either way.
+- [ ] Split `main.cpp` into the drivers, managers, and screens planned in spec §5.1.
+- [ ] Profile editor with an on-screen numeric keypad and a curve preview.
+- [ ] Settings screen: scan and pair, rename kilns, °C/°F, brightness, backlight timeout. Persist settings in NVS.
+- [ ] Focus view extras: top/bottom ΔT, ramp rate, soak countdown, diagnostics strip (TC status, SD health, SSR window).
+- [ ] Automatic-hold (target temperature) entry from the remote.
+
+### F. Temperature control
+
+Done 2026-12-13 (firmware builds; host tests pass; not yet run on a kiln):
+
+- [x] PID replaces bang-bang (`PidController`, one decision per 2 s SSR window, anti-windup, filtered derivative on error).
+- [x] Fixed: profile ramps now follow the programmed rate (moving setpoint). Before, every ramp ran at full power.
+- [x] Control-sensor policy: hottest by default, average optional (`kControlSensorPolicy` in `main.cpp`).
+- [x] Closed-loop simulation tests (`test/test_kiln_control`) and PID/executor unit tests (`test/test_pid_controller`).
+- [x] Ineffective-heating safety check no longer trips when a kiln needs high power to hold near its target.
+- [x] ESP-NOW telemetry now reports per-segment elapsed time and the applied duty.
+
+Still open:
+
+- [ ] Tune the PID on the real kiln from firing logs (the CSV includes the P/I/D terms).
+- [x] Guaranteed holds (10 F band, decided 2026-12-13): the hold timer starts once the kiln is within 10 F of the target; a 30-min stall guard starts it anyway if the kiln stops closing in. Failed-climb safety window relaxed to 60 min.
+- [x] Pause/resume: all timers shift on resume; total elapsed excludes paused time.
+- [ ] Time-remaining estimates ignore waits for temperature (nominal schedule only).
+- [ ] Define ramp-rate limits per kiln (the profile validator allows up to 1800 F/h).
+
+### G. Storage, logging, and power-loss resilience
+
+- [x] Per-firing CSV logs in `/firings` (10 s rows plus events, through cool-down, newest 50 kept), listed and downloadable from Settings → Firing logs and `/api/firings`. Built and host-tested 2026-12-18. On the board, the remote button test showed pausing a firing near room temperature closed its log and resume opened a new file; a paused profile now keeps the session open (2 new tests). The closing "end" row also showed 0 s elapsed; it now carries the session's duration. Both fixes are uploaded; the pause fix still needs a hardware run.
+- [x] Uploaded 2026-12-18: boots clean, `/firings` ready, `/api/firings` and `/api/firing` respond, bad names rejected.
+- [ ] Verify on the board with heating: log created on first heating, rows every 10 s, closes when cool, download works. Deferred until the relays are wired (planned test: automatic hold at 120 F for ~2 min, then stop; expect `firing_00001.csv` with start, 10 s rows, and a mode-change row).
+- [ ] Active-run checkpoint (profile ID, segment, elapsed, target), persisted periodically.
+- [ ] Restart-with-checkpoint: come up off and require operator resume or discard.
+- [ ] Detect USB versus battery power (VBUS divider to ADC) and add the PH2.0 battery. Expose the power source in status and telemetry.
+- [ ] Decide whether to keep the enlarged NVS partition.
+
+### H. Web and API hardening
+
+- [ ] Authentication on state-changing routes, plus CSRF/same-origin protection.
+- [ ] Parameter validation with consistent error responses.
+- [ ] UI confirmation for heating actions (the latched-fault banner is done; see C).
+- [ ] Show gateway, RSSI, and uptime in the UI and API. Show ESP-NOW pairing state.
+- [ ] Wi-Fi scan edge cases (duplicate and hidden SSIDs, timeout) and integration tests (wrong password, reconnect, fallback).
+
+### I. Hardware verification and deployment gate
+
+- [ ] Measure top/bottom calibration offsets against a reference.
+- [ ] SSR: polarity and boot-pulse check, zero-cross versus random-fire, markings and datasheet, heat sink and derating, off-state leakage.
+- [ ] Coil wiring, fusing, contactor, and grounding review.
+- [ ] Build the harness and test with mains disconnected, then a controlled no-load test.
+- [ ] Test unplugged sensor, over-temperature, restart, E-stop (web and ESP-NOW), and remote-out-of-range during a run and in manual mode.
+- [ ] Multi-kiln (2+) ESP-NOW field test, including range and reconnection.
+- [ ] Operator acceptance checklist.

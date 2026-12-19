@@ -1,4 +1,6 @@
 #include "KilnWebServer.h"
+#include "EspNowKilnService.h"
+#include "FiringLogger.h"
 #include <ArduinoJson.h>
 #include "DebugLog.h"
 
@@ -96,7 +98,7 @@ async function connectWifi(){message.textContent='Connecting...';const body=new 
 *{box-sizing:border-box}body{font-family:system-ui,sans-serif;max-width:760px;margin:1.5rem auto;padding:0 1rem;background:var(--page);color:var(--text);transition:background .2s,color .2s}
 main{background:var(--surface);padding:1.5rem;border:1px solid var(--border);border-radius:10px}h1,h2,h3{margin-top:0}
 label{display:block;margin-top:1rem;font-weight:600}input,select,button{font:inherit;padding:.55rem;margin-top:.35rem;color:inherit;background:var(--surface);border:1px solid var(--border)}
-input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right:.4rem;border-radius:4px}.stop{background:#a92323;color:white;border:0;font-weight:700;padding:.75rem 1.2rem}
+input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right:.4rem;border-radius:4px}.stop{background:#a92323;color:white;border:0;font-weight:700;padding:.75rem 1.2rem}.fault-banner{display:none;background:#a92323;color:#fff;padding:.8rem 1rem;border-radius:6px;margin:.8rem 0}.fault-banner button{background:#fff;color:#a92323;border:0;font-weight:700;padding:.4rem .8rem}.inhibit-banner{display:none;background:#b7791f;color:#fff;padding:.6rem 1rem;border-radius:6px;margin:.8rem 0}
 #readings{margin:1rem 0;padding:.8rem 1rem;background:var(--panel);border-radius:6px;font-size:1.1rem;font-weight:600}
 #debug-panel{margin-top:1.5rem}#debug-output{margin-top:.5rem;padding:.8rem;background:#1f2528;color:#d8e0df;min-height:10rem;max-height:22rem;overflow:auto;white-space:pre-wrap;font:12px monospace;border-radius:6px}
 .app-header{display:flex;align-items:center;justify-content:space-between;margin:-.25rem 0 1rem}.menu-button{font-size:1.5rem;line-height:1;padding:.25rem .6rem;margin:0}
@@ -112,8 +114,10 @@ input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right
 .step-table{width:100%;border-collapse:collapse;margin-top:.8rem;font-size:.88rem}.step-table th,.step-table td{padding:.45rem .6rem;text-align:left;border-bottom:1px solid var(--border)}.step-table th{color:var(--muted);font-weight:600}
 .segment{border:1px solid var(--border);margin:.6rem 0;background:var(--surface);border-radius:6px}.segment-header{display:flex;justify-content:space-between;align-items:center;padding:.6rem;cursor:grab}.segment-body{padding:0 .6rem .6rem}.segment-remove{font-size:1.3rem;font-weight:700;cursor:pointer;line-height:1;padding:0 .2rem;color:var(--muted);transition:color .2s}.segment-remove:hover{color:#a92323}
 </style></head><body><main><header class="app-header"><h1>Kiln Manager</h1><button class="menu-button" aria-label="Open menu" onclick="toggleMenu(true)">&#9776;</button></header>
-<div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleMenu(false)"></div><aside id="drawer" class="drawer" aria-label="Main menu"><h2>Menu</h2><button class="drawer-entry" onclick="showSettings()">Settings</button><section id="settings" class="settings"><h3>Settings</h3><div class="setting-row"><span>Light/Dark Mode</span><label class="switch"><input id="darkMode" type="checkbox" onchange="setTheme(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>Debug Menu</span><label class="switch"><input id="debugToggle" type="checkbox" onchange="setDebugMenu(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>SD Card</span><span id="sdStatus">Checking...</span></div><label for="units">Units<select id="units" onchange="setUnits(this.value)"><option value="celsius">Celsius</option><option value="fahrenheit">Fahrenheit</option></select></label></section></aside>
+<div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleMenu(false)"></div><aside id="drawer" class="drawer" aria-label="Main menu"><h2>Menu</h2><button class="drawer-entry" onclick="showSettings()">Settings</button><section id="settings" class="settings"><h3>Settings</h3><div class="setting-row"><span>Light/Dark Mode</span><label class="switch"><input id="darkMode" type="checkbox" onchange="setTheme(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>Debug Menu</span><label class="switch"><input id="debugToggle" type="checkbox" onchange="setDebugMenu(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>SD Card</span><span id="sdStatus">Checking...</span></div><h3>Firing logs</h3><div id="firingLogs" class="firing-logs">Open Settings to load.</div><label for="units">Units<select id="units" onchange="setUnits(this.value)"><option value="celsius">Celsius</option><option value="fahrenheit">Fahrenheit</option></select></label></section></aside>
 
+<div id="faultBanner" class="fault-banner"><strong>SAFETY FAULT &mdash; heating disabled.</strong> <span id="faultText"></span><div style="margin-top:.5rem"><button onclick="clearFaults()">Clear faults</button> <span id="faultMsg"></span></div></div>
+<div id="inhibitBanner" class="inhibit-banner">Heating inhibited: not all thermocouples are reading.</div>
 <div id="readings">Waiting for readings...</div>
 
 <nav class="tabs">
@@ -165,11 +169,9 @@ input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right
   <label>Mode<select id="mode"><option value="manual">Manual Mode</option><option value="automatic">Automatic Target</option></select></label>
   <label id="targetLabel">Target Celsius<input id="target" type="number" min="0" step="1" value="0"></label>
   <button onclick="setMode()">Set mode</button><button onclick="setTarget()">Set target</button>
-  <h3 style="margin-top:1.5rem">Manual Coils</h3>
-  <label>Coil 1 power %<input id="p1" type="range" min="0" max="100" value="0" oninput="v1.textContent=this.value"></label><span id="v1">0</span>%
-  <button onclick="setCoil(1,true)">Coil 1 on</button><button onclick="setCoil(1,false)">Coil 1 off</button>
-  <label>Coil 2 power %<input id="p2" type="range" min="0" max="100" value="0" oninput="v2.textContent=this.value"></label><span id="v2">0</span>%
-  <button onclick="setCoil(2,true)">Coil 2 on</button><button onclick="setCoil(2,false)">Coil 2 off</button>
+  <h3 style="margin-top:1.5rem">Paired Heater SSRs</h3>
+  <label>Shared power %<input id="p1" type="range" min="0" max="100" value="0" oninput="v1.textContent=this.value"></label><span id="v1">0</span>%
+  <button onclick="setCoil(1,true)">Enable both SSRs</button><button onclick="setCoil(1,false)">Disable both SSRs</button>
   <p style="margin-top:1.2rem"><button class="stop" onclick="fetch('/api/stop',{method:'POST'})">EMERGENCY STOP</button></p>
   <section id="debug-panel" style="margin-top:2rem"><h2>IC serial output</h2><pre id="debug-output">Waiting for serial output...</pre></section>
 </section>
@@ -178,12 +180,15 @@ let units=localStorage.getItem('kilnmanager.units')||'fahrenheit';const savedDar
 let currentTab='operations';let loadedProfilesList=[];let activeFilterCategory='all';let selectedModalProfileId=0;
 
 function unitName(){return units==='fahrenheit'?'Fahrenheit':'Celsius'} function toDisplay(fahrenheit){return units==='fahrenheit'?fahrenheit:(fahrenheit-32)*5/9} function toDisplayDelta(fahrenheit){return units==='fahrenheit'?fahrenheit:fahrenheit*5/9} function fromDisplay(value){return units==='fahrenheit'?value:value*9/5+32} function fromDisplayDelta(value){return units==='fahrenheit'?value:value*9/5}
-function toggleMenu(open){drawer.classList.toggle('open',open);drawerBackdrop.classList.toggle('open',open)} function showSettings(){settings.classList.add('visible')}
+function toggleMenu(open){drawer.classList.toggle('open',open);drawerBackdrop.classList.toggle('open',open)} function showSettings(){settings.classList.add('visible');loadFiringLogs()}
+async function loadFiringLogs(){const el=document.getElementById('firingLogs');try{const r=await fetch('/api/firings');if(!r.ok){el.textContent='Unavailable (SD card)';return}const logs=await r.json();el.innerHTML=logs.length?logs.map(l=>'<div><a href="/api/firing?name='+encodeURIComponent(l.name)+'">'+l.name+'</a> '+(l.size/1024).toFixed(1)+' KB'+(l.active?' (recording)':'')+'</div>').join(''):'No firings logged yet.'}catch(e){el.textContent='Could not load'}}
 function setTheme(dark){document.documentElement.classList.toggle('dark',dark);darkMode.checked=dark;localStorage.setItem('kilnmanager.dark',dark)}
 function setDebugMenu(enabled){debugToggle.checked=enabled;localStorage.setItem('kilnmanager.debug',enabled);if(enabled||currentTab==='manual')refreshDebugLog()}
 function setUnits(value){units=value;localStorage.setItem('kilnmanager.units',units);updateUnitLabels();renderSegments();renderOperationsGrid();refresh()}
 function updateUnitLabels(){targetLabel.firstChild.nodeValue='Target '+unitName()+' ';target.min=units==='fahrenheit'?'32':'0';target.max=units==='fahrenheit'?'2502':'1372'}
-const post=(u)=>fetch(u,{method:'POST'}); function setMode(){post('/api/mode?mode='+mode.value)}
+const post=(u)=>fetch(u,{method:'POST'});
+function showSafety(s){const fb=document.getElementById('faultBanner'),ib=document.getElementById('inhibitBanner');const faulted=(s.faults||0)!==0;fb.style.display=faulted?'block':'none';if(faulted)document.getElementById('faultText').textContent=(s.faultNames||[]).join(', ');ib.style.display=(!faulted&&s.heatingPermitted===false)?'block':'none'}
+async function clearFaults(){if(!confirm('Clear safety faults? Only do this after you have inspected the kiln, relays, and thermocouples and found the cause.'))return;const m=document.getElementById('faultMsg');try{const r=await fetch('/api/faults/clear',{method:'POST'});const j=await r.json();m.textContent=r.ok?'Faults cleared':'Not cleared: '+(j.error||'unknown')}catch(e){m.textContent='Request failed'}refresh()} function setMode(){post('/api/mode?mode='+mode.value)}
 function setTarget(){post('/api/target?value='+encodeURIComponent(target.value)+'&unit='+(units==='fahrenheit'?'F':'C'))} function setCoil(c,on){post('/api/coils?coil='+c+'&enabled='+(on?1:0)+'&power='+document.getElementById('p'+c).value)}
 
 function switchTab(tabName){
@@ -329,7 +334,7 @@ async function startSelectedProfile(){if(!profileId){profileMessage.textContent=
 async function deleteSelectedProfile(){if(!profileId)return;await fetch('/api/profiles?id='+profileId,{method:'DELETE'});profileId=0;await loadProfiles();loadSelectedProfile()}
 function exportProfile(){if(profileId)window.location='/api/profile/export?id='+profileId}
 async function importProfile(){const file=profileFile.files[0];if(!file)return;const response=await fetch('/api/profiles/import',{method:'POST',headers:{'Content-Type':'application/json'},body:await file.text()});const result=await response.json();profileMessage.textContent=result.ok?'Profile imported':'Import rejected';if(result.ok){profileId=result.id;await loadProfiles();profileSelect.value=profileId;await loadSelectedProfile()}}
-async function refresh(){try{const s=await (await fetch('/api/status')).json();document.getElementById('readings').innerHTML=s.sensors.map((x,i)=>'Sensor '+(i+1)+': '+(x.valid?toDisplay(x.fahrenheit).toFixed(1)+' '+(units==='fahrenheit'?'F':'C'):'<span style="color:#a92323">Invalid ('+(x.fault||'error')+')</span>')).join('<br>')||'No sensors';target.value=toDisplay(s.targetFahrenheit).toFixed(1);mode.value=s.mode;const sd=document.getElementById('sdStatus');if(sd){if(s.sdMounted){const sz=s.sdSizeMB>1024?(s.sdSizeMB/1024).toFixed(1)+' GB':s.sdSizeMB+' MB';sd.textContent='Detected ('+sz+')';sd.style.color='var(--accent)'}else{sd.textContent='Not detected';sd.style.color='var(--muted)'}}}catch(e){}}
+async function refresh(){try{const s=await (await fetch('/api/status')).json();document.getElementById('readings').innerHTML=s.sensors.map((x,i)=>'Sensor '+(i+1)+': '+(x.valid?toDisplay(x.fahrenheit).toFixed(1)+' '+(units==='fahrenheit'?'F':'C'):'<span style="color:#a92323">Invalid ('+(x.fault||'error')+')</span>')).join('<br>')||'No sensors';target.value=toDisplay(s.targetFahrenheit).toFixed(1);mode.value=s.mode;showSafety(s);const sd=document.getElementById('sdStatus');if(sd){if(s.sdMounted){const sz=s.sdSizeMB>1024?(s.sdSizeMB/1024).toFixed(1)+' GB':s.sdSizeMB+' MB';sd.textContent='Detected ('+sz+')';sd.style.color='var(--accent)'}else{sd.textContent='Not detected';sd.style.color='var(--muted)'}}}catch(e){}}
 async function refreshDebugLog(){if(!debugToggle.checked&&currentTab!=='manual')return;try{const response=await fetch('/api/debug/log');if(!response.ok)return;const dp=document.getElementById('debug-panel');if(dp)dp.style.display='block';debugOutput.textContent=await response.text();debugOutput.scrollTop=debugOutput.scrollHeight}catch(e){}}
 setTheme(savedDark);setDebugMenu(savedDebug);document.getElementById('units').value=units;updateUnitLabels();addSegment('ramp',false);loadProfiles();setInterval(refresh,2000);refresh();
 setInterval(refreshDebugLog,1000);refreshDebugLog();
@@ -357,6 +362,10 @@ setInterval(refreshDebugLog,1000);refreshDebugLog();
     server_.on("/api/wifi/scan", HTTP_POST, [this]() { handleWiFiScan(); });
     server_.on("/api/wifi/connect", HTTP_POST, [this]() { handleWiFiConnect(); });
     server_.on("/api/wifi/reset", HTTP_POST, [this]() { handleWiFiReset(); });
+    server_.on("/api/espnow/unpair", HTTP_POST, [this]() { handleEspNowUnpair(); });
+    server_.on("/api/faults/clear", HTTP_POST, [this]() { handleClearFaults(); });
+    server_.on("/api/firings", HTTP_GET, [this]() { sendFiringLogs(); });
+    server_.on("/api/firing", HTTP_GET, [this]() { sendFiringLog(); });
     server_.begin();
 }
 
@@ -386,8 +395,46 @@ void KilnWebServer::sendStatus() {
                   "\",\"sdMounted\":" + String(sdMounted ? "true" : "false") +
                   ",\"sdSizeMB\":" + String(sdSizeMB) +
                   ",\"sdLogEnabled\":" + String(debugLog.isSdLoggingEnabled() ? "true" : "false") +
-                  ",\"logRetentionHours\":" + String(debugLog.retentionHours()) +
-                  ",\"sensors\":[";
+                  ",\"logRetentionHours\":" + String(debugLog.retentionHours());
+    if (espNow_ != nullptr) {
+        json += ",\"espNowPaired\":" + String(espNow_->isPaired() ? "true" : "false") +
+                ",\"espNowRemote\":\"" + espNow_->pairedRemoteMacString() +
+                "\",\"espNowLinkActive\":" + String(espNow_->remoteLinkActive(millis()) ? "true" : "false");
+    }
+    float controlTemperature = 0.0F;
+    const bool hasControlTemperature = controller_.controlTemperature(controlTemperature);
+    json += ",\"outputPercent\":" + String(controller_.outputPercent(), 1) +
+            ",\"controlTemperatureFahrenheit\":" + (hasControlTemperature ? String(controlTemperature, 1) : String("null")) +
+            ",\"pid\":{\"p\":" + String(controller_.pid().proportionalTerm(), 1) +
+            ",\"i\":" + String(controller_.pid().integralTerm(), 1) +
+            ",\"d\":" + String(controller_.pid().derivativeTerm(), 1) + "}";
+    if (controller_.mode() == KilnController::Mode::Profile) {
+        const auto& executor = controller_.profileExecutor();
+        const SegmentPhase phase = executor.phase(millis());
+        json += ",\"profileSegment\":" + String(static_cast<unsigned>(executor.segmentIndex())) +
+                ",\"profilePhase\":\"" + String(phase == SegmentPhase::Ramping ? "ramping" : phase == SegmentPhase::Holding ? "holding" : "waiting") +
+                "\",\"profileHoldForced\":" + String(executor.holdStartedWithoutReachingTarget() ? "true" : "false");
+    }
+    if (firingLogger_ != nullptr) {
+        json += ",\"firingLog\":\"" + firingLogger_->activeFileName() + "\"";
+    }
+    const uint32_t faults = controller_.faults();
+    json += ",\"faults\":" + String(faults) +
+            ",\"heatingPermitted\":" + String(controller_.heatingPermitted() ? "true" : "false") +
+            ",\"sensorsHealthy\":" + String(controller_.safety().sensorsHealthy() ? "true" : "false") +
+            ",\"maxTemperatureFahrenheit\":" + String(controller_.safety().config().maxTemperatureFahrenheit, 0) +
+            ",\"faultNames\":[";
+    bool firstFault = true;
+    for (uint32_t bit = 1; bit != 0; bit <<= 1) {
+        if ((faults & bit) == 0) continue;
+        if (!firstFault) json += ",";
+        firstFault = false;
+        json += "\"";
+        appendJsonString(json, safetyFaultName(static_cast<SafetyFault>(bit)));
+        json += "\"";
+    }
+    json += "]";
+    json += ",\"sensors\":[";
     for (size_t index = 0; index < controller_.sensorCount(); ++index) {
         if (index > 0) json += ",";
         const auto& reading = controller_.sample(index);
@@ -565,8 +612,16 @@ void KilnWebServer::handleProfileDelete() {
 void KilnWebServer::handleProfileStart() {
     HeatingProfile profile;
     const bool loaded = profiles_.load(server_.arg("id").toInt(), profile) == HeatingProfileRepositoryError::None;
-    const bool started = loaded && controller_.startProfile(profile, millis());
-    server_.send(started ? 202 : 400, "application/json", started ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"profile cannot start\"}");
+    if (!loaded) {
+        server_.send(404, "application/json", "{\"ok\":false,\"error\":\"profile not found\"}");
+        return;
+    }
+    if (!controller_.heatingPermitted()) {
+        server_.send(409, "application/json", "{\"ok\":false,\"error\":\"safety fault or thermocouple not ready\"}");
+        return;
+    }
+    const bool started = controller_.startProfile(profile, millis());
+    server_.send(started ? 202 : 400, "application/json", started ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"profile cannot start (check targets against the safety maximum)\"}");
 }
 
 void KilnWebServer::handleProfilePause() {
@@ -591,13 +646,19 @@ void KilnWebServer::handleTarget() {
         server_.send(400, "application/json", "{\"ok\":false,\"error\":\"value and unit are required\"}");
         return;
     }
-    controller_.setTargetFahrenheit(targetFahrenheit);
+    if (!controller_.setTargetFahrenheit(targetFahrenheit)) {
+        server_.send(400, "application/json", "{\"ok\":false,\"error\":\"target exceeds safety maximum\"}");
+        return;
+    }
     server_.send(200, "application/json", "{\"ok\":true}");
 }
 
 void KilnWebServer::handleCoils() {
     const size_t coil = server_.arg("coil").toInt() - 1;
-    controller_.setManualCoil(coil, server_.arg("enabled").toInt() != 0, server_.arg("power").toFloat());
+    if (!controller_.setManualCoil(coil, server_.arg("enabled").toInt() != 0, server_.arg("power").toFloat())) {
+        server_.send(409, "application/json", "{\"ok\":false,\"error\":\"heating not permitted (safety fault or thermocouple not ready)\"}");
+        return;
+    }
     server_.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -623,6 +684,49 @@ void KilnWebServer::handleWiFiScan() {
 void KilnWebServer::handleWiFiConnect() {
     const bool accepted = wifi_.connect(server_.arg("ssid"), server_.arg("password"));
     server_.send(accepted ? 202 : 400, "application/json", accepted ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"invalid credentials\"}");
+}
+
+void KilnWebServer::handleClearFaults() {
+    const SafetyClearResult result = controller_.clearFaults();
+    const bool ok = result == SafetyClearResult::Cleared || result == SafetyClearResult::NothingToClear;
+    String json = ok ? "{\"ok\":true,\"result\":\"" : "{\"ok\":false,\"error\":\"";
+    appendJsonString(json, safetyClearResultName(result));
+    json += "\"}";
+    server_.send(ok ? 200 : 409, "application/json", json);
+}
+
+void KilnWebServer::setFiringLogger(FiringLogger* firingLogger) { firingLogger_ = firingLogger; }
+
+void KilnWebServer::sendFiringLogs() {
+    if (firingLogger_ == nullptr || !firingLogger_->enabled()) {
+        server_.send(503, "application/json", "{\"ok\":false,\"error\":\"firing logs unavailable (SD card)\"}");
+        return;
+    }
+    server_.send(200, "application/json", firingLogger_->listJson());
+}
+
+void KilnWebServer::sendFiringLog() {
+    const String name = server_.arg("name");
+    File file = firingLogger_ != nullptr ? firingLogger_->openForRead(name) : File();
+    if (!file) {
+        server_.send(404, "application/json", "{\"ok\":false,\"error\":\"firing log not found\"}");
+        return;
+    }
+    // name is validated as firing_NNNNN.csv by openForRead
+    server_.sendHeader("Content-Disposition", "attachment; filename=\"" + name + "\"");
+    server_.streamFile(file, "text/csv");
+    file.close();
+}
+
+void KilnWebServer::setEspNowService(EspNowKilnService* espNow) { espNow_ = espNow; }
+
+void KilnWebServer::handleEspNowUnpair() {
+    if (espNow_ == nullptr) {
+        server_.send(404, "application/json", "{\"ok\":false,\"error\":\"espnow unavailable\"}");
+        return;
+    }
+    espNow_->unpair();
+    server_.send(200, "application/json", "{\"ok\":true}");
 }
 
 void KilnWebServer::handleWiFiReset() {

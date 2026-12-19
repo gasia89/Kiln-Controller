@@ -5,9 +5,14 @@
 #include "SdCardHeatingProfileRepository.h"
 #include "WiFiProvisioningManager.h"
 
+class EspNowKilnService;
+class FiringLogger;
+
 class KilnWebServer final {
 public:
     KilnWebServer(KilnController& controller, WiFiProvisioningManager& wifi, SdCardHeatingProfileRepository& profiles);
+    void setEspNowService(EspNowKilnService* espNow);
+    void setFiringLogger(FiringLogger* firingLogger);
     void begin();
     void handleClient();
 
@@ -34,9 +39,15 @@ private:
     void handleWiFiScan();
     void handleWiFiConnect();
     void handleWiFiReset();
+    void handleEspNowUnpair();
+    void handleClearFaults();
+    void sendFiringLogs();
+    void sendFiringLog();
 
     KilnController& controller_;
     WiFiProvisioningManager& wifi_;
     SdCardHeatingProfileRepository& profiles_;
+    EspNowKilnService* espNow_ = nullptr;
+    FiringLogger* firingLogger_ = nullptr;
     WebServer server_{80};
 };

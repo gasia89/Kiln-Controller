@@ -1,9 +1,15 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
 #include "Ct1780ThermocoupleReader.h"
 #include "DebugLog.h"
+#include "EspNowKilnService.h"
+#include "FiringLogger.h"
 #include "KilnController.h"
 #include "KilnWebServer.h"
+#include "PidController.h"
+#include "SafetyMonitor.h"
 #include "SdCardHeatingProfileRepository.h"
 #include "WiFiProvisioningManager.h"
 
@@ -15,6 +21,12 @@ constexpr size_t kThermocoupleCount = 1;
 constexpr float kThermocoupleOffsetsFahrenheit[16] = {};
 constexpr uint32_t kSsrWindowMs = 2000;
 
+// Software safety ceiling. SET THIS TO YOUR KILN'S RATED MAXIMUM before firing.
+// It does not replace an independent hardware over-temperature cutoff.
+constexpr float kMaxKilnTemperatureFahrenheit = 2350.0F;
+// The loop must check in within this time or the chip resets (outputs drop with it).
+constexpr uint32_t kLoopWatchdogTimeoutSeconds = 8;
+
 constexpr uint8_t kSdCsPin = 13;   // Pin labeled 13/D7
 constexpr uint8_t kSdSckPin = 18;  // Pin labeled 18/SCK
 constexpr uint8_t kSdMisoPin = 19; // Pin labeled 19/MISO
@@ -24,10 +36,54 @@ constexpr uint32_t kLogRetentionHours = 48; // Configurable SD log retention his
 Ct1780ThermocoupleReader thermocouples(kThermocoupleDataPin, kThermocoupleCount, kThermocoupleOffsetsFahrenheit);
 TimeProportionalSsr coilOne(kCoilOnePin, kSsrWindowMs);
 TimeProportionalSsr coilTwo(kCoilTwoPin, kSsrWindowMs);
-KilnController kiln(thermocouples, coilOne, coilTwo);
+
+SafetyConfig makeSafetyConfig() {
+    SafetyConfig config;
+    config.maxTemperatureFahrenheit = kMaxKilnTemperatureFahrenheit;
+    config.expectedSensorCount = kThermocoupleCount;
+    return config;
+}
+
+SafetyMonitor safety(makeSafetyConfig());
+
+// Temperature control. Starting values chosen against a simulated kiln (see
+// test/test_kiln_control); tune on the real kiln from firing logs.
+PidConfig makePidConfig() {
+    PidConfig config;
+    config.sampleMs = kSsrWindowMs; // One PID decision per SSR window
+    return config;
+}
+
+// Regulate on the hottest thermocouple so no measured zone runs above the setpoint.
+constexpr ControlSensorPolicy kControlSensorPolicy = ControlSensorPolicy::Hottest;
+
+KilnController kiln(thermocouples, coilOne, coilTwo, safety, makePidConfig(), kControlSensorPolicy);
 WiFiProvisioningManager wifi;
 SdCardHeatingProfileRepository sdProfiles(kSdCsPin, kSdSckPin, kSdMisoPin, kSdMosiPin);
 KilnWebServer web(kiln, wifi, sdProfiles);
+EspNowKilnService espNowService(kiln, sdProfiles, "Kiln #1 (Studio)");
+FiringLogger firingLogger(kiln);
+
+const char* resetReasonName(esp_reset_reason_t reason) {
+    switch (reason) {
+    case ESP_RST_POWERON: return "power-on";
+    case ESP_RST_EXT: return "external pin";
+    case ESP_RST_SW: return "software restart";
+    case ESP_RST_PANIC: return "panic/exception";
+    case ESP_RST_INT_WDT: return "interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "task watchdog";
+    case ESP_RST_WDT: return "other watchdog";
+    case ESP_RST_DEEPSLEEP: return "deep sleep wake";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "SDIO";
+    default: return "unknown";
+    }
+}
+
+bool isAbnormalReset(esp_reset_reason_t reason) {
+    return reason == ESP_RST_PANIC || reason == ESP_RST_INT_WDT || reason == ESP_RST_TASK_WDT ||
+           reason == ESP_RST_WDT || reason == ESP_RST_BROWNOUT || reason == ESP_RST_UNKNOWN;
+}
 }
 
 void setup() {
@@ -56,11 +112,25 @@ void setup() {
         }
 
         sdProfiles.seedDefaultProfileIfEmpty();
+        firingLogger.begin(SD, "/firings");
     } else {
         debugLog.println("WARNING: SD Card failed to mount! Check wiring and card insertion.");
     }
 
     kiln.begin();
+
+    // Startup policy: outputs always start off and nothing resumes on its own. After an
+    // abnormal reset the controller also refuses to heat until the operator clears the fault.
+    const esp_reset_reason_t resetReason = esp_reset_reason();
+    debugLog.print("Reset reason: ");
+    debugLog.println(resetReasonName(resetReason));
+    if (isAbnormalReset(resetReason)) {
+        safety.latch(SafetyFault::AbnormalReset);
+        debugLog.println("!!! SAFETY FAULT LATCHED: abnormal reset; clear faults to enable heating");
+    }
+    debugLog.print("Safety maximum temperature: ");
+    debugLog.print(String(kMaxKilnTemperatureFahrenheit, 0));
+    debugLog.println(" F");
 
     wifi.begin();
     debugLog.print("Kiln Manager network state: ");
@@ -74,14 +144,25 @@ void setup() {
         debugLog.println(wifi.setupPassword());
     }
 
+    espNowService.begin();
+    web.setEspNowService(&espNowService);
+    web.setFiringLogger(&firingLogger);
     web.begin();
+
+    // Hardware watchdog on the loop task: a hang resets the chip, which drops the SSR outputs
+    // and latches AbnormalReset on the next boot.
+    esp_task_wdt_init(kLoopWatchdogTimeoutSeconds, true);
+    esp_task_wdt_add(nullptr);
 }
 
 void loop() {
     const uint32_t now = millis();
     wifi.update();
     kiln.update(now);
+    espNowService.update(now);
+    firingLogger.update(now);
     web.handleClient();
     debugLog.update(now);
+    esp_task_wdt_reset();
     delay(10);
 }
