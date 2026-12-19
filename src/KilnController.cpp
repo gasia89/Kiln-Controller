@@ -1,3 +1,4 @@
+#include "DebugMode.h"
 #include "KilnController.h"
 #include "DebugLog.h"
 
@@ -32,10 +33,21 @@ void KilnController::update(uint32_t nowMs) {
             reader_.read(index, samples_[index]);
         }
 
+        // In debug mode every sensor is logged every 2 s; otherwise only when a sensor starts or stops
+        // failing (or its fault changes), so the SD log is not filled with readings.
         static uint32_t lastLogMs = 0;
+        static bool loggedValid[4] = {true, true, true, true};
+        static ThermocoupleFaultReason loggedFault[4] = {};
         if (nowMs - lastLogMs >= 2000) {
             lastLogMs = nowMs;
             for (size_t index = 0; index < reader_.count() && index < 4; ++index) {
+                const bool changed = samples_[index].valid != loggedValid[index] ||
+                                     (!samples_[index].valid && samples_[index].fault != loggedFault[index]);
+                loggedValid[index] = samples_[index].valid;
+                loggedFault[index] = samples_[index].fault;
+                if (!DebugMode::enabled() && !changed) {
+                    continue;
+                }
                 if (samples_[index].valid) {
                     debugLog.print("CT1780 Sensor ");
                     debugLog.print(String(index + 1));

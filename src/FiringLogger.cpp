@@ -1,4 +1,5 @@
 #include "FiringLogger.h"
+#include "SdTiming.h"
 
 #include <time.h>
 #include "DebugLog.h"
@@ -134,6 +135,7 @@ void FiringLogger::update(uint32_t nowMs) {
 bool FiringLogger::openNewFile(uint32_t nowMs) {
     activeIndex_ = nextIndex_++;
     writeFailed_ = false;
+    SdTiming::Scope timer("firing log create");
     File file = fs_->open(pathFor(activeIndex_), FILE_WRITE);
     if (!file) {
         debugLog.print("FiringLogger: cannot create ");
@@ -191,6 +193,7 @@ void FiringLogger::writeRow(uint32_t nowMs, FiringLogEvent event) {
     row += ','; row += firingLogEventName(event);
     row += '\n';
 
+    SdTiming::Scope timer("firing log row");
     File file = fs_->open(pathFor(activeIndex_), FILE_APPEND);
     if (!file || file.print(row) != row.length()) {
         if (!writeFailed_) {

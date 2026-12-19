@@ -34,6 +34,8 @@ pio run -t upload --upload-port COM8
 pio device monitor -p COM8 -b 115200
 ```
 
+Debug mode is a per-device setting, off by default and kept across restarts. Turn it on for one kiln from its Web UI (Settings, "Debug mode (this kiln)") or from the paired remote's SETTINGS screen, which also has a switch for the remote itself. On a kiln it adds the Web UI debug panel and `/api/debug/log` (live log, SD log files), SD operation timing in `/api/status`, the SD bench test (`POST /api/debug/sd-bench`), and a temperature line in the log every 2 s; while it is off those routes answer 403 and none of it runs. On the remote it adds the 5 s status line, touches and button presses to the serial log.
+
 The paired remote's firmware is in `remote/`, a separate PlatformIO project that shares the protocol and update headers in `include/`. Build it from that folder:
 
 ```powershell

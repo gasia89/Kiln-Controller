@@ -1,3 +1,4 @@
+#include "SdTiming.h"
 #include "SdCardHeatingProfileRepository.h"
 
 #include <stdio.h>
@@ -38,6 +39,7 @@ bool SdCardHeatingProfileRepository::begin() {
 }
 
 bool SdCardHeatingProfileRepository::checkMounted() {
+    SdTiming::Scope timer(mounted_ ? "card check" : "card remount");
     if (mounted_) {
         if (SD.cardType() == CARD_NONE) {
             mounted_ = false;

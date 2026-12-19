@@ -1,10 +1,13 @@
 #include "DebugLog.h"
+#include "SdTiming.h"
 #include <stdio.h>
 #include <time.h>
 
 namespace {
 constexpr size_t kMaximumLogBytes = 4096;
 constexpr uint32_t kOneHourMs = 3600000U;
+constexpr size_t kSdFlushBytes = 1024;
+constexpr uint32_t kSdFlushIntervalMs = 1000;
 
 void extractFilenameOnly(const char* fullPath, char* buffer, size_t capacity) {
     const char* lastSlash = strrchr(fullPath, '/');
@@ -18,7 +21,7 @@ DebugLog debugLog;
 
 void DebugLog::begin(Stream& serial) {
     serial_ = &serial;
-    buffer_.reserve(kMaximumLogBytes);
+    sdPending_.reserve(kSdFlushBytes + 256);
 }
 
 bool DebugLog::enableSdLogging(fs::FS& fs, const char* logDir, uint32_t retentionHours) {
@@ -86,6 +89,11 @@ void DebugLog::update(uint32_t nowMs) {
         return;
     }
 
+    if (nowMs - lastSdFlushMs_ >= kSdFlushIntervalMs) {
+        lastSdFlushMs_ = nowMs;
+        flushSd();
+    }
+
     if (nowMs - lastHourCheckMs_ >= 60000U) {
         lastHourCheckMs_ = nowMs;
         uint32_t newHourIndex = currentHourIndex_;
@@ -103,6 +111,7 @@ void DebugLog::update(uint32_t nowMs) {
         }
 
         if (newHourIndex != currentHourIndex_) {
+            flushSd(); // the buffered lines belong to the hour that just ended
             currentHourIndex_ = newHourIndex;
             pruneOldLogs();
             writeToSd("--- Log Rotation: advanced to hour index " + String(currentHourIndex_) + " ---\n");
@@ -184,22 +193,35 @@ void DebugLog::writeToSd(const String& value) {
         return;
     }
 
-    String path = currentLogFilePath(currentHourIndex_);
-    File file = fs_->open(path, FILE_APPEND);
+    if (value.length() == 0) {
+        return;
+    }
+    if (atStartOfLine_) {
+        sdPending_ += formatTimestamp();
+        sdPending_ += ' ';
+    }
+    sdPending_ += value;
+    atStartOfLine_ = value.endsWith("\n") || value.endsWith("\r");
+    if (sdPending_.length() >= kSdFlushBytes) {
+        flushSd();
+    }
+}
+
+void DebugLog::flushSd() {
+    if (sdPending_.length() == 0 || !sdEnabled_ || fs_ == nullptr) {
+        return;
+    }
+    SdTiming::Scope timer("debug log write");
+    File file = fs_->open(currentLogFilePath(currentHourIndex_), FILE_APPEND);
     if (file) {
-        if (atStartOfLine_) {
-            file.print(formatTimestamp());
-            file.print(" ");
-        }
-        file.print(value);
+        file.print(sdPending_);
         file.close();
     }
+    sdPending_ = ""; // dropped if the card is gone, so the buffer cannot grow without limit
+}
 
-    if (value.endsWith("\n") || value.endsWith("\r")) {
-        atStartOfLine_ = true;
-    } else {
-        atStartOfLine_ = false;
-    }
+void DebugLog::flush() {
+    flushSd();
 }
 
 void DebugLog::print(const char* value) {
@@ -219,16 +241,20 @@ void DebugLog::println(const char* value) {
     print(value);
     if (serial_ != nullptr) serial_->println();
     append("\n");
+    writeToSd("\n"); // the SD copy was missing line breaks (and so most timestamps)
 }
 
 void DebugLog::println(const String& value) {
     print(value);
     if (serial_ != nullptr) serial_->println();
     append("\n");
+    writeToSd("\n");
 }
 
 void DebugLog::append(const String& value) {
-#if KILN_DEBUG
+    if (!liveBuffer_) {
+        return;
+    }
     buffer_ += value;
     while (buffer_.length() > kMaximumLogBytes) {
         const int newline = buffer_.indexOf('\n');
@@ -238,13 +264,19 @@ void DebugLog::append(const String& value) {
             buffer_.remove(0, newline + 1);
         }
     }
-#else
-    (void)value;
-#endif
 }
 
 String DebugLog::text() const {
     return buffer_;
+}
+
+void DebugLog::setLiveBuffer(bool enabled) {
+    liveBuffer_ = enabled;
+    if (enabled) {
+        buffer_.reserve(kMaximumLogBytes);
+    } else {
+        buffer_ = String(); // frees it
+    }
 }
 
 String DebugLog::listSdLogFiles() const {

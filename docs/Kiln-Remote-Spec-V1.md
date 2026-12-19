@@ -178,6 +178,8 @@ struct EspNowTelemetryPayload {
     uint32_t totalElapsedSec;   // Total firing time elapsed
     uint32_t totalDurationSec;  // Total estimated firing duration in seconds
     uint32_t faultFlags;        // Safety fault bitmask
+    uint8_t wifiChannel;        // Kiln's actual Wi-Fi channel (0 = unknown)
+    uint8_t debugMode;          // 1 while the kiln's debug mode is on
 };
 ```
 
@@ -191,7 +193,8 @@ enum class RemoteCommand : uint8_t {
     ResumeProfile   = 0x03,
     SetManualPower  = 0x04,
     SetAutomaticHold= 0x05,
-    ClearFaults     = 0x06
+    ClearFaults     = 0x06,
+    SetDebugMode    = 0x07   // data.debugMode.enabled: 1 on, 0 off
 };
 
 struct CommandPayload {
@@ -276,6 +279,7 @@ Special high-priority broadcast/unicast payload that immediately cuts SSR power 
    - Safety Deadman Heartbeat (auto shutoff after 5s if communication drops).
 
 5. **Settings & Wireless Discovery:**
+   - Built: **SETTINGS** in the fleet header opens a Debug Mode screen with an ON/OFF switch for this remote (saved in NVS `remote`/`debug`; adds the 5 s status line, touches and button presses to the serial log) and one per visible kiln (sends `SetDebugMode`; shows `...` until the kiln's telemetry agrees, up to 3 s). Kilns paired to another remote are listed without a switch. The header button is orange and reads `SETTINGS DBG` while the remote's own debug mode is on.
    - Scan for un-paired Kilns in range.
    - Rename kilns, set temperature units (°C / °F), screen brightness slider, and backlight timeout.
 
@@ -410,6 +414,7 @@ gantt
 
 | Date | Milestone / Decision | Details |
 |---|---|---|
+| 2026-12-19 | Per-device debug mode from a Settings screen | Debug mode is switched per device at runtime, so one kiln can be debugged without the others or the remote. The remote's own setting quiets its serial log when off (status line, touches, button presses); pairing, channel, update, sleep and error messages always print. Kiln switches send `SetDebugMode` (0x07) and read the result back from telemetry (`debugMode`, appended) |
 | 2026-09-13 | Create Kiln Remote Hub Architecture & Wire Protocol | Defined ESP-NOW peer-to-peer telemetry and command framing protocol in `EspNowProtocol.h` for offline multi-kiln fleet management |
 | 2026-09-13 | Bring up FireBeetle 2 ESP32-E & DFR1092 3.5" IPS Display | Configured ST7365P SPI display driver (`TFT_DC=D2`, `TFT_CS=D6`, `TFT_RST=D3`, `TFT_BL=D13`) and GT911 I2C touch controller (`SDA=21`, `SCL=22`, `RST=D10`, `INT=D11`) |
 | 2026-09-13 | Resolve SPI Bus Contention & Panel Blanking | Held screen MicroSD CS (`D8`) HIGH during display boot to eliminate floating SPI bus contention that caused ST7365P controller crashes |

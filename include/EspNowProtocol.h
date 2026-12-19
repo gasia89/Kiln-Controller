@@ -100,6 +100,7 @@ struct EspNowTelemetryPayload {
     uint32_t faultFlags;        // Safety fault bitmask (SafetyFault bits from SafetyMonitor.h)
     uint8_t wifiChannel;        // Kiln's actual Wi-Fi channel (0 = unknown). Remotes tune to it: adjacent-channel
                                 // leakage lets a nearby remote hear the kiln several channels away, but not reliably reply
+    uint8_t debugMode;          // 1 while the kiln's debug mode is on (see DebugMode.h)
 };
 
 // Remote Control Command Actions
@@ -110,7 +111,8 @@ enum class RemoteCommand : uint8_t {
     ResumeProfile    = 0x03,
     SetManualPower   = 0x04,
     SetAutomaticHold = 0x05,
-    ClearFaults      = 0x06
+    ClearFaults      = 0x06,
+    SetDebugMode     = 0x07  // data.debugMode.enabled: 1 on, 0 off (paired remote only)
 };
 
 // Command Action (Remote -> Kiln)
@@ -123,6 +125,9 @@ struct EspNowCommandPayload {
         struct {
             uint8_t powerPercent; // 0-100%
         } manualPower;
+        struct {
+            uint8_t enabled;
+        } debugMode;
         struct {
             float holdTempCelsius;
         } automaticHold;
