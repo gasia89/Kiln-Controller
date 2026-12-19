@@ -10,8 +10,34 @@
 #include "RemoteFirmwareReceiver.h"
 #include "RemoteVersion.h"
 
+#include <Preferences.h>
+
 // Wireless firmware updates from the paired kiln (see RemoteFirmwareReceiver).
 RemoteFirmwareReceiver firmwareReceiver;
+
+// This remote's debug mode (Settings screen, saved in NVS "remote"/"debug"). When on, the serial log
+// also gets the 5 s status line, touch coordinates and button actions. Pairing, channel changes,
+// updates, sleep and errors are always logged. Each kiln has its own debug mode, set from the same
+// screen (RemoteCommand::SetDebugMode).
+bool remoteDebug = false;
+#define DEBUG_PRINTF(...) do { if (remoteDebug) Serial.printf(__VA_ARGS__); } while (0)
+#define DEBUG_PRINTLN(text) do { if (remoteDebug) Serial.println(text); } while (0)
+
+void loadRemoteDebug() {
+    Preferences prefs;
+    if (prefs.begin("remote", true)) {
+        remoteDebug = prefs.getBool("debug", false);
+        prefs.end();
+    }
+}
+
+void saveRemoteDebug() {
+    Preferences prefs;
+    if (prefs.begin("remote", false)) {
+        prefs.putBool("debug", remoteDebug);
+        prefs.end();
+    }
+}
 
 // Hardware Pin Definitions for FireBeetle 2 ESP32-E (DFR0654 + DFR1092 GDI cable)
 #define TFT_DC    D2    // GPIO 25
@@ -79,8 +105,11 @@ PanelScreen screen(TFT_DC, TFT_CS, TFT_RST, TFT_BL);
 // View Navigation Modes
 enum class ViewMode {
     Grid,
-    Detail
+    Detail,
+    Settings
 };
+
+const char* viewName();
 
 ViewMode currentView = ViewMode::Grid;
 bool viewNeedsRedraw = true;
@@ -182,7 +211,7 @@ TouchPoint readTouch() {
             if (pt.y < 0) pt.y = 0;
             if (pt.y > 319) pt.y = 319;
             pt.pressed = true;
-            Serial.printf("[TOUCH] X: %d, Y: %d\n", pt.x, pt.y);
+            DEBUG_PRINTF("[TOUCH] X: %d, Y: %d\n", pt.x, pt.y);
         }
     }
     return pt;
@@ -261,13 +290,16 @@ void sendPairRequest(const uint8_t* kilnMac) {
     sendRemotePacket(kilnMac, EspNowMessageType::PairRequest, &req, sizeof(req));
 }
 
-void sendKilnCommand(RemoteCommand cmd, uint8_t param = 0) {
-    if (!kilns[selectedKilnIndex].active) {
+void sendKilnCommandTo(size_t index, RemoteCommand cmd, uint8_t param = 0) {
+    if (index >= kMaxKilns) {
+        return;
+    }
+    if (!kilns[index].active) {
         return;
     }
     // Kilns only accept control commands from their paired master remote. Stop is always allowed.
-    if (cmd != RemoteCommand::Stop && !kilns[selectedKilnIndex].paired) {
-        Serial.printf(">>> [CMD] Kiln %s is not paired with this remote; command ignored <<<\n", kilns[selectedKilnIndex].name);
+    if (cmd != RemoteCommand::Stop && !kilns[index].paired) {
+        Serial.printf(">>> [CMD] Kiln %s is not paired with this remote; command ignored <<<\n", kilns[index].name);
         return;
     }
 
@@ -280,9 +312,15 @@ void sendKilnCommand(RemoteCommand cmd, uint8_t param = 0) {
         strncpy(payload.data.startProfile.profileId, "1", sizeof(payload.data.startProfile.profileId) - 1);
     } else if (cmd == RemoteCommand::SetManualPower) {
         payload.data.manualPower.powerPercent = param;
+    } else if (cmd == RemoteCommand::SetDebugMode) {
+        payload.data.debugMode.enabled = param;
     }
 
-    sendRemotePacket(kilns[selectedKilnIndex].mac, EspNowMessageType::CommandAction, &payload, sizeof(payload));
+    sendRemotePacket(kilns[index].mac, EspNowMessageType::CommandAction, &payload, sizeof(payload));
+}
+
+void sendKilnCommand(RemoteCommand cmd, uint8_t param = 0) {
+    sendKilnCommandTo(selectedKilnIndex, cmd, param);
 }
 
 // Returns the slot holding this MAC, or claims the first free slot. Caller holds kilnsMux.
@@ -505,6 +543,15 @@ void drawGridStaticFrame() {
     screen.printf("ESP-NOW (Ch %u)", currentChannel);
     lastGridChannel = currentChannel;
 
+    // [SETTINGS] Button (x: 250..340, y: 4..30); orange while this remote's debug mode is on
+    const uint16_t settingsFill = remoteDebug ? C_ORANGE : C_BLUE;
+    screen.fillRect(250, 4, 90, 26, settingsFill);
+    screen.drawRect(250, 4, 90, 26, C_TEXT_WHITE);
+    screen.setTextSize(1);
+    screen.setCursor(remoteDebug ? 262 : 271, 11);
+    screen.setTextColor(remoteDebug ? C_BG : C_TEXT_WHITE, settingsFill);
+    screen.print(remoteDebug ? "SETTINGS DBG" : "SETTINGS");
+
     // Global E-Stop Button in Header
     screen.fillRect(350, 4, 120, 26, C_RED_BTN);
     screen.drawRect(350, 4, 120, 26, C_TEXT_WHITE);
@@ -563,7 +610,7 @@ void updateGridTelemetry(bool forceRedraw = false) {
     // Update Channel display in header if changed
     if (currentChannel != lastGridChannel) {
         lastGridChannel = currentChannel;
-        screen.fillRect(140, 10, 160, 20, C_HEADER_BG);
+        screen.fillRect(140, 10, 100, 20, C_HEADER_BG); // stops short of SETTINGS at x 250
         screen.setTextSize(1);
         screen.setCursor(140, 13);
         screen.setTextColor(C_ORANGE, C_HEADER_BG);
@@ -982,13 +1029,205 @@ void updateDetailTelemetry(bool forceRedraw = false) {
 // TOUCH EVENT DISPATCHER
 // -------------------------------------------------------------
 
+const char* viewName() {
+    return currentView == ViewMode::Grid ? "Grid" : currentView == ViewMode::Detail ? "Detail" : "Settings";
+}
+
+// -------------------------------------------------------------
+// SETTINGS SCREEN: per-device debug mode (this remote, and each kiln it can see)
+// -------------------------------------------------------------
+constexpr int16_t kSettingsRowY = 86;     // first row
+constexpr int16_t kSettingsRowPitch = 46; // row height 40 + gap 6
+constexpr int16_t kSettingsRowH = 40;
+constexpr int16_t kSettingsToggleX = 372;
+constexpr int16_t kSettingsToggleW = 88;
+constexpr uint32_t kDebugConfirmMs = 3000; // show "..." until the kiln's telemetry agrees, at most this long
+uint32_t debugPendingUntilMs[kMaxKilns] = {};
+uint8_t debugPendingTarget[kMaxKilns] = {};
+String lastSettingsSignature;
+
+// Rows after "This remote": the active kilns, in slot order.
+size_t settingsKilnSlots(size_t* slots) {
+    size_t count = 0;
+    portENTER_CRITICAL(&kilnsMux);
+    for (size_t i = 0; i < kMaxKilns; ++i) {
+        if (kilns[i].active) slots[count++] = i;
+    }
+    portEXIT_CRITICAL(&kilnsMux);
+    return count;
+}
+
+// Draws a region wider than the canvas (230 px) in 230 px strips: draw(canvas, offsetX) draws as if the
+// canvas began offsetX px into the region; the canvas clips the rest. Text straight to the panel blanks it.
+template <typename DrawFn>
+void drawWideViaCanvas(int16_t x, int16_t y, int16_t w, int16_t h, DrawFn draw) {
+    GFXcanvas16& c = uiCanvas();
+    if (c.getBuffer() == nullptr || h > c.height()) return;
+    for (int16_t offset = 0; offset < w; offset += c.width()) {
+        const int16_t stripW = (w - offset) < c.width() ? (w - offset) : c.width();
+        c.setTextWrap(false);
+        draw(c, offset);
+        screen.pushCanvas(x + offset, y, c, stripW, h);
+    }
+}
+
+// toggle: -1 no button, 0 off, 1 on, 2 waiting for the kiln to confirm
+void drawSettingsRow(int16_t y, const char* name, const char* detail, int toggle) {
+    drawWideViaCanvas(10, y, 460, kSettingsRowH, [&](GFXcanvas16& c, int16_t ox) {
+        c.fillRect(0, 0, 230, kSettingsRowH, C_CARD_BG);
+        c.drawRect(-ox, 0, 460, kSettingsRowH, C_CARD_BORDER);
+        c.setTextSize(2);
+        c.setCursor(10 - ox, 5);
+        c.setTextColor(C_TEXT_WHITE, C_CARD_BG);
+        c.printf("%.16s", name);
+        c.setTextSize(1);
+        c.setCursor(10 - ox, 27);
+        c.setTextColor(C_TEXT_GRAY, C_CARD_BG);
+        c.printf("%.56s", detail);
+        if (toggle < 0) return;
+        const uint16_t fill = toggle == 1 ? C_GREEN_BTN : toggle == 2 ? C_HEADER_BG : C_CARD_BORDER;
+        const char* label = toggle == 1 ? "ON" : toggle == 2 ? "..." : "OFF";
+        const int16_t tx = kSettingsToggleX - 10 - ox; // toggle position within the row
+        c.fillRect(tx, 4, kSettingsToggleW, 32, fill);
+        c.drawRect(tx, 4, kSettingsToggleW, 32, C_TEXT_WHITE);
+        c.setTextSize(2);
+        c.setCursor(tx + (kSettingsToggleW - static_cast<int16_t>(strlen(label)) * 12) / 2, 13);
+        c.setTextColor(C_TEXT_WHITE, fill);
+        c.print(label);
+    });
+}
+
+// Redraws the rows when anything shown in them changed (or when forced).
+void drawSettingsRows(bool force) {
+    const uint32_t now = millis();
+    size_t slots[kMaxKilns];
+    const size_t count = settingsKilnSlots(slots);
+    DiscoveredKiln snapshot[kMaxKilns];
+    portENTER_CRITICAL(&kilnsMux);
+    for (size_t r = 0; r < count; ++r) snapshot[r] = kilns[slots[r]];
+    portEXIT_CRITICAL(&kilnsMux);
+
+    int toggles[kMaxKilns];
+    String signature = remoteDebug ? "R1" : "R0";
+    for (size_t r = 0; r < count; ++r) {
+        const size_t slot = slots[r];
+        const uint8_t on = snapshot[r].telemetry.debugMode ? 1 : 0;
+        if (debugPendingUntilMs[slot] != 0 && (on == debugPendingTarget[slot] || static_cast<int32_t>(now - debugPendingUntilMs[slot]) >= 0)) {
+            debugPendingUntilMs[slot] = 0;
+        }
+        toggles[r] = !snapshot[r].paired ? -1 : debugPendingUntilMs[slot] != 0 ? 2 : on;
+        signature += "|" + String(slot) + ":" + String(toggles[r]) + ":" + snapshot[r].name;
+    }
+    if (!force && signature == lastSettingsSignature) {
+        return;
+    }
+    lastSettingsSignature = signature;
+
+    drawSettingsRow(kSettingsRowY, "This remote", "Serial log: status every 5 s, touches and button presses", remoteDebug ? 1 : 0);
+    for (size_t r = 0; r < count; ++r) {
+        drawSettingsRow(kSettingsRowY + static_cast<int16_t>(r + 1) * kSettingsRowPitch, snapshot[r].name,
+                        snapshot[r].paired ? "Kiln: debug panel, logs and SD timing on its web page" : "Paired to another remote",
+                        toggles[r]);
+    }
+    // Clear rows left over from kilns that are no longer listed.
+    const int16_t clearFrom = kSettingsRowY + static_cast<int16_t>(count + 1) * kSettingsRowPitch;
+    if (clearFrom < 320) {
+        screen.fillRect(0, clearFrom, 480, 320 - clearFrom, C_BG);
+    }
+}
+
+void drawSettingsStaticFrame() {
+    screen.fillScreen(C_BG);
+    screen.fillRect(0, 0, 480, 34, C_HEADER_BG);
+    screen.drawFastHLine(0, 34, 480, C_ORANGE);
+
+    // [< BACK] Button (x: 8..98, y: 4..30), as on the detail view
+    screen.fillRect(8, 4, 90, 26, C_BLUE);
+    screen.drawRect(8, 4, 90, 26, C_TEXT_WHITE);
+    screen.setTextSize(1);
+    screen.setCursor(14, 11);
+    screen.setTextColor(C_TEXT_WHITE, C_BLUE);
+    screen.print("< FLEET GRID");
+
+    screen.setTextSize(2);
+    screen.setCursor(108, 9);
+    screen.setTextColor(C_ORANGE, C_HEADER_BG);
+    screen.print("SETTINGS");
+
+    drawWideViaCanvas(10, 42, 460, 38, [](GFXcanvas16& c, int16_t ox) {
+        c.fillRect(0, 0, 230, 38, C_BG);
+        c.setTextSize(2);
+        c.setCursor(-ox, 4);
+        c.setTextColor(C_TEXT_WHITE, C_BG);
+        c.print("DEBUG MODE");
+        c.setTextSize(1);
+        c.setCursor(-ox, 26);
+        c.setTextColor(C_TEXT_GRAY, C_BG);
+        c.print("Extra diagnostics, per device. Turn it off when you are done.");
+    });
+
+    lastSettingsSignature = "";
+    drawSettingsRows(true);
+}
+
+void handleSettingsTouch(const TouchPoint& pt) {
+    if (pt.x >= 8 && pt.x <= 98 && pt.y >= 4 && pt.y <= 30) {
+        currentView = ViewMode::Grid;
+        viewNeedsRedraw = true;
+        return;
+    }
+    if (pt.x < kSettingsToggleX || pt.x > kSettingsToggleX + kSettingsToggleW) {
+        return;
+    }
+    // Row 0: this remote
+    if (pt.y >= kSettingsRowY && pt.y <= kSettingsRowY + kSettingsRowH) {
+        remoteDebug = !remoteDebug;
+        saveRemoteDebug();
+        Serial.printf("[DEBUG] Remote debug mode %s\n", remoteDebug ? "on" : "off");
+        drawSettingsRows(true);
+        return;
+    }
+    size_t slots[kMaxKilns];
+    const size_t count = settingsKilnSlots(slots);
+    for (size_t r = 0; r < count; ++r) {
+        const int16_t y = kSettingsRowY + static_cast<int16_t>(r + 1) * kSettingsRowPitch;
+        if (pt.y < y || pt.y > y + kSettingsRowH) {
+            continue;
+        }
+        const size_t slot = slots[r];
+        if (!kilns[slot].paired || debugPendingUntilMs[slot] != 0) {
+            return;
+        }
+        const uint8_t target = kilns[slot].telemetry.debugMode ? 0 : 1;
+        Serial.printf("[DEBUG] Asking %s to turn debug mode %s\n", kilns[slot].name, target ? "on" : "off");
+        sendKilnCommandTo(slot, RemoteCommand::SetDebugMode, target);
+        debugPendingTarget[slot] = target;
+        debugPendingUntilMs[slot] = millis() + kDebugConfirmMs;
+        if (debugPendingUntilMs[slot] == 0) debugPendingUntilMs[slot] = 1;
+        drawSettingsRows(true);
+        return;
+    }
+}
+
 void handleTouchEvents(const TouchPoint& pt) {
-    Serial.printf("[TOUCH INPUT] X: %d, Y: %d, View: %s\n", pt.x, pt.y, currentView == ViewMode::Grid ? "Grid" : "Detail");
+    DEBUG_PRINTF("[TOUCH INPUT] X: %d, Y: %d, View: %s\n", pt.x, pt.y, viewName());
+
+    if (currentView == ViewMode::Settings) {
+        handleSettingsTouch(pt);
+        return;
+    }
 
     if (currentView == ViewMode::Grid) {
+        // 0. [SETTINGS] button (x: 250..340, y: 4..30)
+        if (pt.x >= 250 && pt.x <= 340 && pt.y >= 4 && pt.y <= 30) {
+            currentView = ViewMode::Settings;
+            viewNeedsRedraw = true;
+            return;
+        }
+
         // 1. Check Global E-Stop button (x: 350..470, y: 4..30)
         if (pt.x >= 350 && pt.x <= 470 && pt.y >= 4 && pt.y <= 30) {
-            Serial.println(">>> [TOUCH] GLOBAL EMERGENCY STOP BROADCAST <<<");
+            DEBUG_PRINTLN(">>> [TOUCH] GLOBAL EMERGENCY STOP BROADCAST <<<");
             EspNowEmergencyStopPayload estop = {};
             WiFi.macAddress(estop.initiatorMac);
             estop.reasonCode = 1;
@@ -1001,13 +1240,13 @@ void handleTouchEvents(const TouchPoint& pt) {
             const auto& b = kGridCards[i];
             if (pt.x >= b.x && pt.x <= (b.x + b.w) && pt.y >= b.y && pt.y <= (b.y + b.h)) {
                 if (kilns[i].active) {
-                    Serial.printf(">>> [TOUCH] Selected Kiln #%u: %s -> Switching to Fullscreen View <<<\n",
+                    DEBUG_PRINTF(">>> [TOUCH] Selected Kiln #%u: %s -> Switching to Fullscreen View <<<\n",
                         static_cast<unsigned>(i + 1), kilns[i].name);
                     selectedKilnIndex = i;
                     currentView = ViewMode::Detail;
                     viewNeedsRedraw = true;
                 } else {
-                    Serial.printf(">>> [TOUCH] Slot #%u is not active yet <<<\n", static_cast<unsigned>(i + 1));
+                    DEBUG_PRINTF(">>> [TOUCH] Slot #%u is not active yet <<<\n", static_cast<unsigned>(i + 1));
                 }
                 return;
             }
@@ -1015,7 +1254,7 @@ void handleTouchEvents(const TouchPoint& pt) {
     } else if (currentView == ViewMode::Detail) {
         // 1. Check [< BACK TO FLEET] Button (x: 8..105, y: 4..32)
         if (pt.x >= 8 && pt.x <= 105 && pt.y >= 4 && pt.y <= 32) {
-            Serial.println(">>> [TOUCH] Back to Fleet Grid View <<<");
+            DEBUG_PRINTLN(">>> [TOUCH] Back to Fleet Grid View <<<");
             currentView = ViewMode::Grid;
             viewNeedsRedraw = true;
             return;
@@ -1023,7 +1262,7 @@ void handleTouchEvents(const TouchPoint& pt) {
 
         // 2. Check [!] E-STOP Button (x: 380..472, y: 4..30)
         if (pt.x >= 380 && pt.x <= 472 && pt.y >= 4 && pt.y <= 30) {
-            Serial.println(">>> [TOUCH] EMERGENCY STOP PRESSED <<<");
+            DEBUG_PRINTLN(">>> [TOUCH] EMERGENCY STOP PRESSED <<<");
             sendKilnCommand(RemoteCommand::Stop);
             return;
         }
@@ -1037,7 +1276,7 @@ void handleTouchEvents(const TouchPoint& pt) {
                     int power = static_cast<int>(manualPowerSelection) + kStepKeyDelta[i];
                     power = power < 1 ? 1 : (power > 100 ? 100 : power); // MAN OFF turns it off
                     manualPowerSelection = static_cast<uint8_t>(power);
-                    Serial.printf(">>> [TOUCH] Manual power selection %u%% <<<\n", manualPowerSelection);
+                    DEBUG_PRINTF(">>> [TOUCH] Manual power selection %u%% <<<\n", manualPowerSelection);
                     if (kilns[selectedKilnIndex].telemetry.kilnState == KilnState::Manual) {
                         sendKilnCommand(RemoteCommand::SetManualPower, manualPowerSelection);
                     }
@@ -1050,7 +1289,7 @@ void handleTouchEvents(const TouchPoint& pt) {
         // 4. Bottom Action Buttons (y: 254..312)
         // [ START ] (x: 10..115)
         if (pt.x >= 10 && pt.x <= 115 && pt.y >= 254 && pt.y <= 312) {
-            Serial.println(">>> [TOUCH] START PROFILE COMMAND <<<");
+            DEBUG_PRINTLN(">>> [TOUCH] START PROFILE COMMAND <<<");
             sendKilnCommand(RemoteCommand::StartProfile);
             return;
         }
@@ -1058,10 +1297,10 @@ void handleTouchEvents(const TouchPoint& pt) {
         // [ PAUSE / RESUME ] (x: 125..230)
         if (pt.x >= 125 && pt.x <= 230 && pt.y >= 254 && pt.y <= 312) {
             if (kilns[selectedKilnIndex].telemetry.kilnState == KilnState::Paused) {
-                Serial.println(">>> [TOUCH] RESUME PROFILE COMMAND <<<");
+                DEBUG_PRINTLN(">>> [TOUCH] RESUME PROFILE COMMAND <<<");
                 sendKilnCommand(RemoteCommand::ResumeProfile);
             } else {
-                Serial.println(">>> [TOUCH] PAUSE PROFILE COMMAND <<<");
+                DEBUG_PRINTLN(">>> [TOUCH] PAUSE PROFILE COMMAND <<<");
                 sendKilnCommand(RemoteCommand::PauseProfile);
             }
             return;
@@ -1069,7 +1308,7 @@ void handleTouchEvents(const TouchPoint& pt) {
 
         // [ STOP ] (x: 240..345)
         if (pt.x >= 240 && pt.x <= 345 && pt.y >= 254 && pt.y <= 312) {
-            Serial.println(">>> [TOUCH] STOP COMMAND <<<");
+            DEBUG_PRINTLN(">>> [TOUCH] STOP COMMAND <<<");
             sendKilnCommand(RemoteCommand::Stop);
             return;
         }
@@ -1077,10 +1316,10 @@ void handleTouchEvents(const TouchPoint& pt) {
         // [ MANUAL ] (x: 355..470)
         if (pt.x >= 355 && pt.x <= 470 && pt.y >= 254 && pt.y <= 312) {
             if (kilns[selectedKilnIndex].telemetry.kilnState == KilnState::Manual) {
-                Serial.println(">>> [TOUCH] MANUAL OFF COMMAND <<<");
+                DEBUG_PRINTLN(">>> [TOUCH] MANUAL OFF COMMAND <<<");
                 sendKilnCommand(RemoteCommand::SetManualPower, 0);
             } else {
-                Serial.printf(">>> [TOUCH] MANUAL %u%% POWER COMMAND <<<\n", manualPowerSelection);
+                DEBUG_PRINTF(">>> [TOUCH] MANUAL %u%% POWER COMMAND <<<\n", manualPowerSelection);
                 sendKilnCommand(RemoteCommand::SetManualPower, manualPowerSelection);
             }
             return;
@@ -1153,6 +1392,8 @@ void setup() {
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
     esp_wifi_set_channel(currentChannel, WIFI_SECOND_CHAN_NONE);
+    loadRemoteDebug();
+    Serial.printf("Debug mode %s\n", remoteDebug ? "on (Settings to turn off)" : "off");
     firmwareReceiver.begin(sendRemotePacket);
     Serial.print("Remote Wi-Fi MAC: ");
     Serial.println(WiFi.macAddress());
@@ -1376,6 +1617,8 @@ void loop() {
         } else if (currentView == ViewMode::Detail) {
             drawDetailStaticFrame();
             updateDetailTelemetry(true);
+        } else {
+            drawSettingsStaticFrame();
         }
     }
     if (backlightPending) {
@@ -1391,6 +1634,8 @@ void loop() {
         } else if (currentView == ViewMode::Detail) {
             updateDetailTelemetry(detailNeedsRefresh);
             detailNeedsRefresh = false;
+        } else {
+            drawSettingsRows(false);
         }
     }
 
@@ -1401,8 +1646,8 @@ void loop() {
         for (size_t i = 0; i < kMaxKilns; ++i) {
             if (kilns[i].active && kilns[i].paired) ++pairedKilns;
         }
-        Serial.printf("[REMOTE HEARTBEAT] Uptime: %lu s | View: %s | Active Kilns: %d | Paired: %d | Ch %u | Delivered %lu, undelivered %lu\n",
-            now / 1000, currentView == ViewMode::Grid ? "Grid" : "Detail", anyKilnActive ? 1 : 0, pairedKilns, currentChannel,
+        DEBUG_PRINTF("[REMOTE HEARTBEAT] Uptime: %lu s | View: %s | Active Kilns: %d | Paired: %d | Ch %u | Delivered %lu, undelivered %lu\n",
+            now / 1000, viewName(), anyKilnActive ? 1 : 0, pairedKilns, currentChannel,
             static_cast<unsigned long>(txDelivered), static_cast<unsigned long>(txUndelivered));
     }
 

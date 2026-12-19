@@ -9,6 +9,7 @@
 #include "FiringLogger.h"
 #include "FirmwareUpdater.h"
 #include "UploadGuard.h"
+#include "DebugMode.h"
 #include "RemoteFirmwareUpdater.h"
 #include "KilnController.h"
 #include "KilnWebServer.h"
@@ -116,6 +117,7 @@ bool isAbnormalReset(esp_reset_reason_t reason) {
 void setup() {
     Serial.begin(115200);
     debugLog.begin(Serial);
+    DebugMode::begin();
     debugLog.println("KilnManager starting up...");
 
     if (sdProfiles.begin()) {

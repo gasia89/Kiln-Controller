@@ -23,9 +23,10 @@ public:
 
 private:
     void sendStatus();
-#if KILN_DEBUG
     void sendDebugLog();
-#endif
+    void handleSdBench();
+    void handleDebugMode();
+    bool refuseUnlessDebugMode();
     void sendProfiles();
     void sendProfile();
     void sendProfileExport();

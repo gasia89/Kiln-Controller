@@ -6,6 +6,8 @@
 #include "FirmwareVersion.h"
 #include "RemoteFirmwareUpdater.h"
 #include "UploadGuard.h"
+#include "SdTiming.h"
+#include "DebugMode.h"
 #include <esp_task_wdt.h>
 #include <mbedtls/base64.h>
 #include <ArduinoJson.h>
@@ -121,7 +123,7 @@ input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right
 .step-table{width:100%;border-collapse:collapse;margin-top:.8rem;font-size:.88rem}.step-table th,.step-table td{padding:.45rem .6rem;text-align:left;border-bottom:1px solid var(--border)}.step-table th{color:var(--muted);font-weight:600}
 .segment{border:1px solid var(--border);margin:.6rem 0;background:var(--surface);border-radius:6px}.segment-header{display:flex;justify-content:space-between;align-items:center;padding:.6rem;cursor:grab}.segment-body{padding:0 .6rem .6rem}.segment-remove{font-size:1.3rem;font-weight:700;cursor:pointer;line-height:1;padding:0 .2rem;color:var(--muted);transition:color .2s}.segment-remove:hover{color:#a92323}
 </style></head><body><main><header class="app-header"><h1>Kiln Manager</h1><button class="menu-button" aria-label="Open menu" onclick="toggleMenu(true)">&#9776;</button></header>
-<div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleMenu(false)"></div><aside id="drawer" class="drawer" aria-label="Main menu"><h2>Menu</h2><button class="drawer-entry" onclick="showSettings()">Settings</button><section id="settings" class="settings"><h3>Settings</h3><div class="setting-row"><span>Light/Dark Mode</span><label class="switch"><input id="darkMode" type="checkbox" onchange="setTheme(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>Debug Menu</span><label class="switch"><input id="debugToggle" type="checkbox" onchange="setDebugMenu(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>SD Card</span><span id="sdStatus">Checking...</span></div><div class="setting-row"><span>Firmware</span><span><span id="fwVersion"></span> <a href="/firmware">Update</a></span></div><h3>Firing logs</h3><div id="firingLogs" class="firing-logs">Open Settings to load.</div><label for="units">Units<select id="units" onchange="setUnits(this.value)"><option value="celsius">Celsius</option><option value="fahrenheit">Fahrenheit</option></select></label></section></aside>
+<div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleMenu(false)"></div><aside id="drawer" class="drawer" aria-label="Main menu"><h2>Menu</h2><button class="drawer-entry" onclick="showSettings()">Settings</button><section id="settings" class="settings"><h3>Settings</h3><div class="setting-row"><span>Light/Dark Mode</span><label class="switch"><input id="darkMode" type="checkbox" onchange="setTheme(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>Debug mode (this kiln)</span><label class="switch"><input id="debugToggle" type="checkbox" onchange="setDebugMode(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>SD Card</span><span id="sdStatus">Checking...</span></div><div class="setting-row"><span>Firmware</span><span><span id="fwVersion"></span> <a href="/firmware">Update</a></span></div><h3>Firing logs</h3><div id="firingLogs" class="firing-logs">Open Settings to load.</div><label for="units">Units<select id="units" onchange="setUnits(this.value)"><option value="celsius">Celsius</option><option value="fahrenheit">Fahrenheit</option></select></label></section></aside>
 
 <div id="faultBanner" class="fault-banner"><strong>SAFETY FAULT &mdash; heating disabled.</strong> <span id="faultText"></span><div style="margin-top:.5rem"><button onclick="clearFaults()">Clear faults</button> <span id="faultMsg"></span></div></div>
 <div id="inhibitBanner" class="inhibit-banner">Heating inhibited: not all thermocouples are reading.</div>
@@ -183,14 +185,14 @@ input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right
   <section id="debug-panel" style="margin-top:2rem"><h2>IC serial output</h2><pre id="debug-output">Waiting for serial output...</pre></section>
 </section>
 </main><script>
-let units=localStorage.getItem('kilnmanager.units')||'fahrenheit';const savedDark=localStorage.getItem('kilnmanager.dark')==='true';const savedDebug=localStorage.getItem('kilnmanager.debug')==='true';
+let units=localStorage.getItem('kilnmanager.units')||'fahrenheit';const savedDark=localStorage.getItem('kilnmanager.dark')==='true';
 let currentTab='operations';let loadedProfilesList=[];let activeFilterCategory='all';let selectedModalProfileId=0;
 
 function unitName(){return units==='fahrenheit'?'Fahrenheit':'Celsius'} function toDisplay(fahrenheit){return units==='fahrenheit'?fahrenheit:(fahrenheit-32)*5/9} function toDisplayDelta(fahrenheit){return units==='fahrenheit'?fahrenheit:fahrenheit*5/9} function fromDisplay(value){return units==='fahrenheit'?value:value*9/5+32} function fromDisplayDelta(value){return units==='fahrenheit'?value:value*9/5}
 function toggleMenu(open){drawer.classList.toggle('open',open);drawerBackdrop.classList.toggle('open',open)} function showSettings(){settings.classList.add('visible');loadFiringLogs()}
 async function loadFiringLogs(){const el=document.getElementById('firingLogs');try{const r=await fetch('/api/firings');if(!r.ok){el.textContent='Unavailable (SD card)';return}const logs=await r.json();el.innerHTML=logs.length?logs.map(l=>'<div><a href="/api/firing?name='+encodeURIComponent(l.name)+'">'+l.name+'</a> '+(l.size/1024).toFixed(1)+' KB'+(l.active?' (recording)':'')+'</div>').join(''):'No firings logged yet.'}catch(e){el.textContent='Could not load'}}
 function setTheme(dark){document.documentElement.classList.toggle('dark',dark);darkMode.checked=dark;localStorage.setItem('kilnmanager.dark',dark)}
-function setDebugMenu(enabled){debugToggle.checked=enabled;localStorage.setItem('kilnmanager.debug',enabled);if(enabled||currentTab==='manual')refreshDebugLog()}
+async function setDebugMode(enabled){try{const r=await fetch('/api/debug/mode',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'enabled='+(enabled?1:0)});const j=await r.json();debugMode=j.debugMode===true}catch(e){}debugToggle.checked=debugMode;refreshDebugLog()}
 function setUnits(value){units=value;localStorage.setItem('kilnmanager.units',units);updateUnitLabels();renderSegments();renderOperationsGrid();refresh()}
 function updateUnitLabels(){targetLabel.firstChild.nodeValue='Target '+unitName()+' ';target.min=units==='fahrenheit'?'32':'0';target.max=units==='fahrenheit'?'2502':'1372'}
 const post=(u)=>fetch(u,{method:'POST'});
@@ -341,16 +343,17 @@ async function startSelectedProfile(){if(!profileId){profileMessage.textContent=
 async function deleteSelectedProfile(){if(!profileId)return;await fetch('/api/profiles?id='+profileId,{method:'DELETE'});profileId=0;await loadProfiles();loadSelectedProfile()}
 function exportProfile(){if(profileId)window.location='/api/profile/export?id='+profileId}
 async function importProfile(){const file=profileFile.files[0];if(!file)return;const response=await fetch('/api/profiles/import',{method:'POST',headers:{'Content-Type':'application/json'},body:await file.text()});const result=await response.json();profileMessage.textContent=result.ok?'Profile imported':'Import rejected';if(result.ok){profileId=result.id;await loadProfiles();profileSelect.value=profileId;await loadSelectedProfile()}}
-async function refresh(){try{const s=await (await fetch('/api/status')).json();document.getElementById('readings').innerHTML=s.sensors.map((x,i)=>'Sensor '+(i+1)+': '+(x.valid?toDisplay(x.fahrenheit).toFixed(1)+' '+(units==='fahrenheit'?'F':'C'):'<span style="color:#a92323">Invalid ('+(x.fault||'error')+')</span>')).join('<br>')||'No sensors';target.value=toDisplay(s.targetFahrenheit).toFixed(1);mode.value=s.mode;showSafety(s);const fw=document.getElementById('fwVersion');if(fw&&s.firmwareVersion){fw.textContent=s.firmwareVersion+(s.firmwareUpdate==='rolled_back'?' (last update failed)':'');fw.style.color=s.firmwareUpdate==='rolled_back'?'#a92323':''}const sd=document.getElementById('sdStatus');if(sd){if(s.sdMounted){const sz=s.sdSizeMB>1024?(s.sdSizeMB/1024).toFixed(1)+' GB':s.sdSizeMB+' MB';sd.textContent='Detected ('+sz+')';sd.style.color='var(--accent)'}else{sd.textContent='Not detected';sd.style.color='var(--muted)'}}}catch(e){}}
-async function refreshDebugLog(){if(!debugToggle.checked&&currentTab!=='manual')return;try{const response=await fetch('/api/debug/log');if(!response.ok)return;const dp=document.getElementById('debug-panel');if(dp)dp.style.display='block';debugOutput.textContent=await response.text();debugOutput.scrollTop=debugOutput.scrollHeight}catch(e){}}
-setTheme(savedDark);setDebugMenu(savedDebug);document.getElementById('units').value=units;updateUnitLabels();addSegment('ramp',false);loadProfiles();setInterval(refresh,2000);refresh();
+let debugMode=false; // this kiln's debug mode, from /api/status; the debug panel shows only while it is on
+async function refresh(){try{const s=await (await fetch('/api/status')).json();debugMode=s.debugMode===true;debugToggle.checked=debugMode;document.getElementById('readings').innerHTML=s.sensors.map((x,i)=>'Sensor '+(i+1)+': '+(x.valid?toDisplay(x.fahrenheit).toFixed(1)+' '+(units==='fahrenheit'?'F':'C'):'<span style="color:#a92323">Invalid ('+(x.fault||'error')+')</span>')).join('<br>')||'No sensors';target.value=toDisplay(s.targetFahrenheit).toFixed(1);mode.value=s.mode;showSafety(s);const fw=document.getElementById('fwVersion');if(fw&&s.firmwareVersion){fw.textContent=s.firmwareVersion+(s.firmwareUpdate==='rolled_back'?' (last update failed)':'');fw.style.color=s.firmwareUpdate==='rolled_back'?'#a92323':''}const sd=document.getElementById('sdStatus');if(sd){if(s.sdMounted){const sz=s.sdSizeMB>1024?(s.sdSizeMB/1024).toFixed(1)+' GB':s.sdSizeMB+' MB';sd.textContent='Detected ('+sz+')';sd.style.color='var(--accent)'}else{sd.textContent='Not detected';sd.style.color='var(--muted)'}}}catch(e){}}
+async function refreshDebugLog(){const dpanel=document.getElementById('debug-panel');if(!debugMode){if(dpanel)dpanel.style.display='none';return}try{const response=await fetch('/api/debug/log');if(!response.ok)return;const dp=document.getElementById('debug-panel');if(dp)dp.style.display='block';const out=document.getElementById('debug-output');out.textContent=await response.text();out.scrollTop=out.scrollHeight}catch(e){}}
+setTheme(savedDark);document.getElementById('units').value=units;updateUnitLabels();addSegment('ramp',false);loadProfiles();setInterval(refresh,2000);refresh();
 setInterval(refreshDebugLog,1000);refreshDebugLog();
 </script></body></html>)HTML");
     });
     server_.on("/api/status", HTTP_GET, [this]() { sendStatus(); });
-#if KILN_DEBUG
     server_.on("/api/debug/log", HTTP_GET, [this]() { sendDebugLog(); });
-#endif
+    server_.on("/api/debug/sd-bench", HTTP_POST, [this]() { handleSdBench(); });
+    server_.on("/api/debug/mode", HTTP_POST, [this]() { handleDebugMode(); });
     server_.on("/api/profiles", HTTP_GET, [this]() { sendProfiles(); });
     server_.on("/api/profiles", HTTP_POST, [this]() { handleProfileSave(); });
     server_.on("/api/profiles/import", HTTP_POST, [this]() { handleProfileImport(); });
@@ -388,8 +391,129 @@ setInterval(refreshDebugLog,1000);refreshDebugLog();
 
 void KilnWebServer::handleClient() { server_.handleClient(); }
 
-#if KILN_DEBUG
+// Debug routes answer only while debug mode is on (DebugMode), so they cost nothing otherwise.
+bool KilnWebServer::refuseUnlessDebugMode() {
+    if (DebugMode::enabled()) {
+        return false;
+    }
+    server_.send(403, "application/json", "{\"error\":\"Debug mode is off. Turn it on in Settings.\"}");
+    return true;
+}
+
+// POST /api/debug/mode enabled=1|0: this kiln's debug mode (saved; also settable from the paired remote).
+void KilnWebServer::handleDebugMode() {
+    if (!server_.hasArg("enabled")) {
+        server_.send(400, "application/json", "{\"error\":\"enabled=1 or enabled=0 required\"}");
+        return;
+    }
+    const String value = server_.arg("enabled");
+    DebugMode::set(value == "1" || value == "true");
+    if (DebugMode::enabled()) {
+        SdTiming::reset();
+    }
+    server_.send(200, "application/json", String("{\"debugMode\":") + (DebugMode::enabled() ? "true" : "false") + "}");
+}
+
+// Measures how long SD writes block the loop. mode=append: open, append `size` bytes, close (as the
+// debug and firing logs do); mode=stream: one open, many writes (as a firmware upload does).
+// Writes `kb` KB to /bench/bench.txt, then deletes it. Only with the kiln idle and cool, because the
+// loop does nothing else meanwhile; the watchdog is lengthened as for uploads.
+void KilnWebServer::handleSdBench() {
+    if (refuseUnlessDebugMode()) {
+        return;
+    }
+    if (firmwareUpdater_ != nullptr && firmwareUpdater_->blockReason() != FirmwareUpdateBlock::None) {
+        server_.send(409, "application/json", String("{\"error\":\"") + firmwareUpdateBlockMessage(firmwareUpdater_->blockReason()) + "\"}");
+        return;
+    }
+    if (!profiles_.checkMounted()) {
+        server_.send(503, "application/json", "{\"error\":\"No SD card\"}");
+        return;
+    }
+    const bool stream = server_.arg("mode") == "stream";
+    const uint32_t kb = constrain(server_.hasArg("kb") ? server_.arg("kb").toInt() : 2048, 1, 16384);
+    const uint32_t size = constrain(server_.hasArg("size") ? server_.arg("size").toInt() : (stream ? 1436 : 64), 1, 4096);
+    const uint32_t total = kb * 1024U;
+    static const uint32_t edges[] = {10, 50, 250, 1000, 4000, 8000};
+    uint32_t buckets[7] = {};
+    uint32_t slowest[5] = {}, slowestAt[5] = {};
+    uint8_t* buffer = static_cast<uint8_t*>(malloc(size));
+    if (buffer == nullptr) {
+        server_.send(500, "application/json", "{\"error\":\"Out of memory\"}");
+        return;
+    }
+    for (uint32_t i = 0; i < size; ++i) buffer[i] = (i % 64 == 63) ? '\n' : static_cast<uint8_t>('a' + i % 26);
+
+    UploadGuard::begin(-1); // 60 s watchdog while the loop is busy here
+    if (!SD.exists("/bench")) SD.mkdir("/bench");
+    uint32_t t = millis();
+    SD.remove("/bench/bench.txt");
+    const uint32_t removeBeforeMs = millis() - t;
+    File file;
+    if (stream) file = SD.open("/bench/bench.txt", FILE_WRITE);
+    const uint32_t start = millis();
+    uint32_t written = 0, ops = 0, maxMs = 0, failures = 0;
+    while (written < total) {
+        const uint32_t n = min(size, total - written);
+        t = millis();
+        bool ok;
+        if (stream) {
+            ok = file && file.write(buffer, n) == n;
+        } else {
+            File f = SD.open("/bench/bench.txt", FILE_APPEND);
+            ok = f && f.write(buffer, n) == n;
+            if (f) f.close();
+        }
+        const uint32_t ms = millis() - t;
+        esp_task_wdt_reset();
+        if (!ok && ++failures > 3) break;
+        written += n;
+        ++ops;
+        maxMs = max(maxMs, ms);
+        size_t b = 0;
+        while (b < 6 && ms >= edges[b]) ++b;
+        ++buckets[b];
+        for (int k = 0; k < 5; ++k) {
+            if (ms > slowest[k]) {
+                for (int m = 4; m > k; --m) { slowest[m] = slowest[m - 1]; slowestAt[m] = slowestAt[m - 1]; }
+                slowest[k] = ms;
+                slowestAt[k] = written;
+                break;
+            }
+        }
+    }
+    t = millis();
+    if (file) file.close();
+    const uint32_t closeMs = millis() - t;
+    const uint32_t elapsed = millis() - start;
+    t = millis();
+    SD.remove("/bench/bench.txt");
+    const uint32_t removeAfterMs = millis() - t;
+    UploadGuard::end();
+    free(buffer);
+
+    String json = String("{\"mode\":\"") + (stream ? "stream" : "append") + "\",\"bytes\":" + String(written) +
+                  ",\"writeSize\":" + String(size) + ",\"operations\":" + String(ops) + ",\"failures\":" + String(failures) +
+                  ",\"elapsedMs\":" + String(elapsed) + ",\"kBps\":" + String(elapsed ? written / elapsed : 0) +
+                  ",\"maxMs\":" + String(maxMs) + ",\"closeMs\":" + String(closeMs) +
+                  ",\"removeBeforeMs\":" + String(removeBeforeMs) + ",\"removeAfterMs\":" + String(removeAfterMs) +
+                  ",\"histogram\":{\"lt10\":" + String(buckets[0]) + ",\"lt50\":" + String(buckets[1]) + ",\"lt250\":" + String(buckets[2]) +
+                  ",\"lt1000\":" + String(buckets[3]) + ",\"lt4000\":" + String(buckets[4]) + ",\"lt8000\":" + String(buckets[5]) +
+                  ",\"ge8000\":" + String(buckets[6]) + "},\"slowest\":[";
+    for (int k = 0; k < 5 && slowest[k] > 0; ++k) {
+        if (k) json += ",";
+        json += "{\"ms\":" + String(slowest[k]) + ",\"atByte\":" + String(slowestAt[k]) + "}";
+    }
+    json += "]}";
+    debugLog.print("SD bench: ");
+    debugLog.println(json);
+    server_.send(200, "application/json", json);
+}
+
 void KilnWebServer::sendDebugLog() {
+    if (refuseUnlessDebugMode()) {
+        return;
+    }
     // ?files=1 lists the hourly SD logs; ?file=log_NNNNNN.txt downloads one.
     if (server_.hasArg("files")) {
         server_.send(200, "application/json", debugLog.listSdLogFiles());
@@ -411,7 +535,6 @@ void KilnWebServer::sendDebugLog() {
         server_.send(200, "text/plain", debugLog.text());
     }
 }
-#endif
 
 void KilnWebServer::sendStatus() {
     const char* mode = controller_.mode() == KilnController::Mode::Automatic ? "automatic" : controller_.mode() == KilnController::Mode::Profile ? "profile" : "manual";
@@ -428,7 +551,11 @@ void KilnWebServer::sendStatus() {
                   "\",\"sdMounted\":" + String(sdMounted ? "true" : "false") +
                   ",\"sdSizeMB\":" + String(sdSizeMB) +
                   ",\"sdLogEnabled\":" + String(debugLog.isSdLoggingEnabled() ? "true" : "false") +
-                  ",\"logRetentionHours\":" + String(debugLog.retentionHours());
+                  ",\"logRetentionHours\":" + String(debugLog.retentionHours()) +
+                  ",\"debugMode\":" + String(DebugMode::enabled() ? "true" : "false");
+    if (DebugMode::enabled()) {
+        json += ",\"sdTiming\":" + SdTiming::summaryJson();
+    }
     if (espNow_ != nullptr) {
         json += ",\"espNowPaired\":" + String(espNow_->isPaired() ? "true" : "false") +
                 ",\"espNowRemote\":\"" + espNow_->pairedRemoteMacString() +
@@ -921,6 +1048,7 @@ void KilnWebServer::handleFirmwareUploadDone() {
     if (uploadInstalled_) {
         server_.send(200, "application/json", "{\"ok\":true,\"restarting\":true}");
         delay(500); // let the response leave before restarting
+        debugLog.flush();
         ESP.restart();
         return;
     }
@@ -940,6 +1068,7 @@ void KilnWebServer::handleFirmwareUploadDone() {
     uploadInstallStarted_ = false;
     if (restart) {
         delay(500);
+        debugLog.flush();
         ESP.restart();
     }
 }

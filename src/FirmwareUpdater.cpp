@@ -91,6 +91,7 @@ void FirmwareUpdater::update(uint32_t nowMs, bool reachableOnNetwork) {
         lastReason_ = "the new firmware did not reconnect to Wi-Fi within 5 minutes";
         saveRecord(); // result stays OnTrial; the previous firmware reports it as rolled back
         delay(200); // let the log line out
+        debugLog.flush();
         esp_ota_mark_app_invalid_rollback_and_reboot(); // does not return on success
         break;
     }

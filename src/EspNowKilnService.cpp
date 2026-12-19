@@ -1,4 +1,6 @@
 #include "EspNowKilnService.h"
+#include "DebugMode.h"
+#include "SdTiming.h"
 #include <Preferences.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
@@ -474,6 +476,14 @@ void EspNowKilnService::handleCommandAction(const uint8_t* senderMac, const EspN
             break;
         }
 
+        case RemoteCommand::SetDebugMode:
+            debugLog.println(cmd.data.debugMode.enabled ? "EspNowKilnService: Command -> DEBUG MODE ON" : "EspNowKilnService: Command -> DEBUG MODE OFF");
+            DebugMode::set(cmd.data.debugMode.enabled != 0);
+            if (DebugMode::enabled()) {
+                SdTiming::reset();
+            }
+            break;
+
         default:
             sendFailedAck(ack, CommandError::Unknown);
             break;
@@ -578,6 +588,7 @@ void EspNowKilnService::broadcastTelemetry(uint32_t nowMs) {
     }
 
     telemetry.wifiChannel = currentWifiChannel();
+    telemetry.debugMode = DebugMode::enabled() ? 1 : 0;
     telemetry.faultFlags = kiln_.faults();
     if (telemetry.faultFlags != 0) {
         telemetry.kilnState = KilnState::Fault;
