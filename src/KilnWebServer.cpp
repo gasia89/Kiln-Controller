@@ -1,4 +1,5 @@
 #include "KilnWebServer.h"
+#include "KilnClock.h"
 #include "EspNowKilnService.h"
 #include "FiringLogger.h"
 #include "AdminPassword.h"
@@ -69,13 +70,9 @@ HeatingSegmentType segmentTypeFromName(const String& value) {
 }
 }
 
-KilnWebServer::KilnWebServer(KilnController& controller, WiFiProvisioningManager& wifi, SdCardHeatingProfileRepository& profiles)
-    : controller_(controller), wifi_(wifi), profiles_(profiles) {}
-
-void KilnWebServer::begin() {
-    server_.on("/", HTTP_GET, [this]() {
-        if (wifi_.isSetupMode()) {
-            server_.send(200, "text/html", R"HTML(
+namespace {
+// First-start setup page (also at /setup): Wi-Fi, or running on the kiln's own network, plus clock and time zone.
+const char kSetupPage[] PROGMEM = R"HTML(
 <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kiln Manager Setup</title><style>
 body{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;background:#f4f1ea;color:#24231f}
@@ -90,11 +87,59 @@ input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right
 <label>Selected SSID<input id="ssid" maxlength="32" autocomplete="off"></label>
 <label>Wi-Fi password<input id="password" type="password" maxlength="63" autocomplete="off"></label>
 <button onclick="connectWifi()">Connect</button><p id="message"></p>
-</main><script>
-async function status(){const s=await (await fetch('/api/wifi/status')).json();setupSsid.textContent=s.setupSsid+' ('+s.ip+')';message.textContent=s.state}
+<h2>Clock and time zone</h2><p>Filled in from this device. Once the kiln is on Wi-Fi, internet time replaces it.</p>
+<label>Date<input id="cdate" type="date"></label><label>Time<input id="ctime" type="time"></label>
+<label>Time zone<select id="czone"></select></label>
+<h2>No Wi-Fi?</h2><p>The kiln can run on its own network instead: join <strong id="apName">its setup network</strong> to use the kiln's page. The remote works either way.</p>
+<button onclick="useOffline()">Use without Wi-Fi</button>
+</main><script src="/clock.js"></script><script>
+let clockEdited=false;
+function fillClock(){const p={};for(const x of new Intl.DateTimeFormat('en-CA',{timeZone:czone.value,hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).formatToParts(new Date()))p[x.type]=x.value;cdate.value=p.year+'-'+p.month+'-'+p.day;ctime.value=(p.hour%24+'').padStart(2,'0')+':'+p.minute}
+function clockEpoch(){if(!clockEdited)return Date.now();const [y,mo,d]=cdate.value.split('-').map(Number);const [h,mi]=ctime.value.split(':').map(Number);return zonedToEpoch(czone.value,y,mo,d,h,mi)}
+function saveClock(){return sendClock({epochMs:clockEpoch(),zone:czone.value,setZone:'always',force:true})}
+async function useOffline(){message.textContent='Setting up without Wi-Fi...';await saveClock();const r=await fetch('/api/wifi/offline',{method:'POST'});if(r.ok){location.href='/'}else{message.textContent='Could not switch to running without Wi-Fi'}}
+fillZones(czone,browserZone());fillClock();cdate.oninput=ctime.oninput=()=>{clockEdited=true};czone.onchange=()=>{if(!clockEdited)fillClock()};setInterval(()=>{if(!clockEdited)fillClock()},10000);
+async function status(){const s=await (await fetch('/api/wifi/status')).json();setupSsid.textContent=s.setupSsid+' ('+s.ip+')';apName.textContent=s.setupSsid;message.textContent=s.state}
 async function scan(){message.textContent='Scanning...';await fetch('/api/wifi/scan',{method:'POST'});let timer=setInterval(async()=>{const r=await (await fetch('/api/wifi/scan')).json();if(!r.scanning){clearInterval(timer);networks.innerHTML=r.networks.map(n=>'<button class="network" onclick="ssid.value=decodeURIComponent(\''+encodeURIComponent(n.ssid)+ '\')">'+(n.ssid||'(hidden)')+' ('+n.rssi+' dBm)'+(n.open?'':' [secured]')+'</button>').join('')||'No networks found.';message.textContent='Scan complete'}},1000)}
-async function connectWifi(){message.textContent='Connecting...';const body=new URLSearchParams({ssid:ssid.value,password:password.value});const response=await fetch('/api/wifi/connect',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});if(!response.ok){message.textContent='Invalid SSID or password format';return}let timer=setInterval(async()=>{try{const s=await (await fetch('/api/wifi/status')).json();message.textContent=s.state==='connected'?'Connected at '+s.ip:s.state==='recovery_ap'?'Connection failed; setup AP remains available at '+s.ip:s.state;if(s.state==='connected'||s.state==='recovery_ap'){clearInterval(timer)} }catch(error){message.textContent='Waiting for connection result...'}},1000)} status();
-</script></body></html>)HTML");
+async function connectWifi(){message.textContent='Connecting...';await saveClock();const body=new URLSearchParams({ssid:ssid.value,password:password.value});const response=await fetch('/api/wifi/connect',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});if(!response.ok){message.textContent='Invalid SSID or password format';return}let timer=setInterval(async()=>{try{const s=await (await fetch('/api/wifi/status')).json();message.textContent=s.state==='connected'?'Connected at '+s.ip:s.state==='recovery_ap'?'Connection failed; setup AP remains available at '+s.ip:s.state;if(s.state==='connected'||s.state==='recovery_ap'){clearInterval(timer)} }catch(error){message.textContent='Waiting for connection result...'}},1000)} status();
+</script></body></html>)HTML";
+
+const char kClockScript[] PROGMEM = R"JS(// Kiln clock helpers shared by the setup page and the main page (served as /clock.js).
+// The kiln needs a POSIX TZ rule; browsers know IANA zones, so the rule is worked out here from the
+// browser's own time zone data: the offsets and this year's daylight-saving changes.
+function tzOffsetMin(zone,ms){const p={};for(const x of new Intl.DateTimeFormat('en-US',{timeZone:zone,hourCycle:'h23',year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric',second:'numeric'}).formatToParts(new Date(ms)))p[x.type]=x.value;const s=Math.floor(ms/1000)*1000;return Math.round((Date.UTC(+p.year,p.month-1,+p.day,+p.hour%24,+p.minute,+p.second)-s)/60000)}
+function tzAbbr(zone,ms,fallback){try{const n=new Intl.DateTimeFormat('en-US',{timeZone:zone,timeZoneName:'short'}).formatToParts(new Date(ms)).find(x=>x.type==='timeZoneName').value;return /^[A-Za-z]{3,5}$/.test(n)?n:fallback}catch(e){return fallback}}
+function tzPosix(zone){
+  const posixOffset=off=>{const a=Math.abs(off);return (off>0?'-':'')+Math.floor(a/60)+(a%60?':'+String(a%60).padStart(2,'0'):'')};
+  const y=new Date().getUTCFullYear(),start=Date.UTC(y,0,1),end=Date.UTC(y+1,0,1),day=86400000;
+  const changes=[];let prev=tzOffsetMin(zone,start);
+  for(let t=start+day;t<=end;t+=day){const o=tzOffsetMin(zone,t);if(o!==prev){let lo=t-day,hi=t;while(hi-lo>60000){const mid=lo+Math.floor((hi-lo)/120000)*60000;if(tzOffsetMin(zone,mid)===prev)lo=mid;else hi=mid}changes.push({at:hi,from:prev,to:o});prev=o}}
+  if(changes.length!==2||changes[0].from!==changes[1].to){const off=tzOffsetMin(zone,Date.now());return tzAbbr(zone,Date.now(),'LST')+posixOffset(off)}
+  const on=changes.find(c=>c.to>c.from),off=changes.find(c=>c.to<c.from);if(!on||!off){const o=tzOffsetMin(zone,Date.now());return tzAbbr(zone,Date.now(),'LST')+posixOffset(o)}
+  const rule=c=>{const d=new Date(c.at+c.from*60000),m=d.getUTCMonth()+1,dd=d.getUTCDate(),dim=new Date(Date.UTC(y,m,0)).getUTCDate(),w=dd+7>dim?5:Math.ceil(dd/7),h=d.getUTCHours(),mi=d.getUTCMinutes();return ',M'+m+'.'+w+'.'+d.getUTCDay()+'/'+h+(mi?':'+String(mi).padStart(2,'0'):'')};
+  return tzAbbr(zone,on.at-day,'LST')+posixOffset(on.from)+tzAbbr(zone,on.at+day,'LDT')+posixOffset(on.to)+rule(on)+rule(off)}
+function browserZone(){try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'}catch(e){return 'UTC'}}
+function zoneList(){let z=[];try{z=Intl.supportedValuesOf('timeZone')}catch(e){}const b=browserZone();if(!z.includes(b))z.unshift(b);if(!z.includes('UTC'))z.push('UTC');return z}
+function fillZones(select,selected){select.innerHTML=zoneList().map(z=>'<option'+(z===selected?' selected':'')+'>'+z+'</option>').join('')}
+// Milliseconds since 1970 for a wall-clock date and time in `zone`.
+function zonedToEpoch(zone,y,mo,d,h,mi){const guess=Date.UTC(y,mo-1,d,h,mi);let t=guess-tzOffsetMin(zone,guess)*60000;t=guess-tzOffsetMin(zone,t)*60000;return t}
+// Sends the time (ms) and/or time zone to the kiln. setZone: 'always' or 'ifUnset'.
+async function sendClock(opts){const body=new URLSearchParams();if(opts.epochMs!==undefined)body.set('epochMs',String(Math.round(opts.epochMs)));if(opts.force)body.set('force','1');if(opts.zone){body.set('zone',opts.zone);body.set('tz',tzPosix(opts.zone));body.set('setZone',opts.setZone||'ifUnset')}try{const r=await fetch('/api/clock',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});return await r.json()}catch(e){return null}}
+)JS";
+}
+
+KilnWebServer::KilnWebServer(KilnController& controller, WiFiProvisioningManager& wifi, SdCardHeatingProfileRepository& profiles)
+    : controller_(controller), wifi_(wifi), profiles_(profiles) {}
+
+void KilnWebServer::begin() {
+    server_.on("/clock.js", HTTP_GET, [this]() {
+        server_.sendHeader("Cache-Control", "no-cache");
+        server_.send_P(200, "application/javascript", kClockScript);
+    });
+    server_.on("/setup", HTTP_GET, [this]() { server_.send_P(200, "text/html", kSetupPage); });
+    server_.on("/", HTTP_GET, [this]() {
+        if (wifi_.needsSetup()) {
+            server_.send_P(200, "text/html", kSetupPage);
             return;
         }
         server_.send(200, "text/html", R"HTML(
@@ -110,7 +155,7 @@ input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right
 #debug-panel{margin-top:1.5rem}#debug-output{margin-top:.5rem;padding:.8rem;background:#1f2528;color:#d8e0df;min-height:10rem;max-height:22rem;overflow:auto;white-space:pre-wrap;font:12px monospace;border-radius:6px}
 .app-header{display:flex;align-items:center;justify-content:space-between;margin:-.25rem 0 1rem}.menu-button{font-size:1.5rem;line-height:1;padding:.25rem .6rem;margin:0}
 .drawer-backdrop{display:none;position:fixed;inset:0;background:#0008;z-index:9}.drawer{position:fixed;top:0;right:0;width:min(88vw,320px);height:100%;padding:1.5rem;background:var(--surface);box-shadow:-8px 0 24px #0003;transform:translateX(105%);transition:transform .2s;z-index:10}.drawer.open{transform:translateX(0)}.drawer-backdrop.open{display:block}.drawer h2{margin:0 0 1rem}.drawer-entry{display:block;width:100%;text-align:left;margin:0}
-.settings{display:none;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border)}.settings.visible{display:block}.setting-row{display:flex;justify-content:space-between;align-items:center;gap:1rem;margin:1rem 0}.switch{position:relative;width:3rem;height:1.7rem;margin:0;flex:0 0 auto}.switch input{opacity:0;width:0;height:0}.slider{position:absolute;inset:0;border-radius:2rem;background:var(--border);cursor:pointer}.slider:before{content:'';position:absolute;width:1.2rem;height:1.2rem;left:.25rem;top:.25rem;border-radius:50%;background:var(--surface);transition:.2s}.switch input:checked+.slider{background:var(--accent)}.switch input:checked+.slider:before{transform:translateX(1.3rem)}
+.settings{display:none;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border)}.settings.visible{display:block}.setting-row{display:flex;justify-content:space-between;align-items:center;gap:1rem;margin:1rem 0}.clock-banner{background:#fff3cd;color:#5c4400;padding:.6rem 1rem;border-radius:6px;margin:.5rem 0}#zoneSelect{max-width:14rem}.switch{position:relative;width:3rem;height:1.7rem;margin:0;flex:0 0 auto}.switch input{opacity:0;width:0;height:0}.slider{position:absolute;inset:0;border-radius:2rem;background:var(--border);cursor:pointer}.slider:before{content:'';position:absolute;width:1.2rem;height:1.2rem;left:.25rem;top:.25rem;border-radius:50%;background:var(--surface);transition:.2s}.switch input:checked+.slider{background:var(--accent)}.switch input:checked+.slider:before{transform:translateX(1.3rem)}
 .tabs{display:flex;gap:.25rem;border-bottom:2px solid var(--border);margin:1.2rem 0 1.5rem}.tab-btn{background:none;border:none;border-bottom:3px solid transparent;padding:.6rem 1rem;font-weight:600;cursor:pointer;color:var(--muted);border-radius:0;margin:0}.tab-btn.active{border-bottom-color:var(--accent);color:var(--text)}.tab-panel{display:none}.tab-panel.active{display:block}
 .filter-bar{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:1rem}.filter-chip{background:var(--panel);border:1px solid var(--border);border-radius:1.5rem;padding:.3rem .8rem;font-size:.85rem;cursor:pointer;color:var(--text);margin:0;transition:.15s}.filter-chip.active{background:var(--accent);color:white;border-color:var(--accent)}
 .profile-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:1rem;margin-top:1rem}
@@ -120,8 +165,8 @@ input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right
 .modal{background:var(--surface);border:1px solid var(--border);border-radius:12px;width:min(100%,560px);max-height:85vh;display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,0.3);overflow:hidden}.modal-header{padding:1rem 1.25rem;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center}.modal-header h3{margin:0}.modal-close{background:none;border:none;font-size:1.5rem;cursor:pointer;color:var(--muted);padding:0;line-height:1;margin:0}.modal-body{padding:1.25rem;overflow-y:auto;flex:1}.modal-footer{padding:1rem 1.25rem;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:.5rem;flex-wrap:wrap}
 .step-table{width:100%;border-collapse:collapse;margin-top:.8rem;font-size:.88rem}.step-table th,.step-table td{padding:.45rem .6rem;text-align:left;border-bottom:1px solid var(--border)}.step-table th{color:var(--muted);font-weight:600}
 .segment{border:1px solid var(--border);margin:.6rem 0;background:var(--surface);border-radius:6px}.segment-header{display:flex;justify-content:space-between;align-items:center;padding:.6rem;cursor:grab}.segment-body{padding:0 .6rem .6rem}.segment-remove{font-size:1.3rem;font-weight:700;cursor:pointer;line-height:1;padding:0 .2rem;color:var(--muted);transition:color .2s}.segment-remove:hover{color:#a92323}
-</style></head><body><main><header class="app-header"><h1>Kiln Manager</h1><button class="menu-button" aria-label="Open menu" onclick="toggleMenu(true)">&#9776;</button></header>
-<div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleMenu(false)"></div><aside id="drawer" class="drawer" aria-label="Main menu"><h2>Menu</h2><button class="drawer-entry" onclick="showSettings()">Settings</button><section id="settings" class="settings"><h3>Settings</h3><div class="setting-row"><span>Light/Dark Mode</span><label class="switch"><input id="darkMode" type="checkbox" onchange="setTheme(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>Debug Menu</span><label class="switch"><input id="debugToggle" type="checkbox" onchange="setDebugMenu(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>SD Card</span><span id="sdStatus">Checking...</span></div><div class="setting-row"><span>Firmware</span><span><span id="fwVersion"></span> <a href="/firmware">Update</a></span></div><h3>Firing logs</h3><div id="firingLogs" class="firing-logs">Open Settings to load.</div><label for="units">Units<select id="units" onchange="setUnits(this.value)"><option value="celsius">Celsius</option><option value="fahrenheit">Fahrenheit</option></select></label></section></aside>
+</style></head><body><main><header class="app-header"><h1>Kiln Manager</h1><button class="menu-button" aria-label="Open menu" onclick="toggleMenu(true)">&#9776;</button></header><div id="clockBanner" class="clock-banner" hidden>The kiln's clock is not set. <button onclick="useDeviceTime()">Use this device's time</button></div>
+<div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleMenu(false)"></div><aside id="drawer" class="drawer" aria-label="Main menu"><h2>Menu</h2><button class="drawer-entry" onclick="showSettings()">Settings</button><section id="settings" class="settings"><h3>Settings</h3><div class="setting-row"><span>Light/Dark Mode</span><label class="switch"><input id="darkMode" type="checkbox" onchange="setTheme(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>Debug Menu</span><label class="switch"><input id="debugToggle" type="checkbox" onchange="setDebugMenu(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>SD Card</span><span id="sdStatus">Checking...</span></div><div class="setting-row"><span>Clock</span><span><span id="clockText">Checking...</span> <button id="clockButton" onclick="useDeviceTime()" hidden>Use this device's time</button></span></div><div class="setting-row"><span>Time zone</span><select id="zoneSelect" onchange="changeZone(this.value)"></select></div><div class="setting-row" id="wifiRow" hidden><span>Wi-Fi</span><a href="/setup">Set up Wi-Fi</a></div><div class="setting-row"><span>Firmware</span><span><span id="fwVersion"></span> <a href="/firmware">Update</a></span></div><h3>Firing logs</h3><div id="firingLogs" class="firing-logs">Open Settings to load.</div><label for="units">Units<select id="units" onchange="setUnits(this.value)"><option value="celsius">Celsius</option><option value="fahrenheit">Fahrenheit</option></select></label></section></aside>
 
 <div id="faultBanner" class="fault-banner"><strong>SAFETY FAULT &mdash; heating disabled.</strong> <span id="faultText"></span><div style="margin-top:.5rem"><button onclick="clearFaults()">Clear faults</button> <span id="faultMsg"></span></div></div>
 <div id="inhibitBanner" class="inhibit-banner">Heating inhibited: not all thermocouples are reading.</div>
@@ -182,7 +227,7 @@ input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right
   <p style="margin-top:1.2rem"><button class="stop" onclick="fetch('/api/stop',{method:'POST'})">EMERGENCY STOP</button></p>
   <section id="debug-panel" style="margin-top:2rem"><h2>IC serial output</h2><pre id="debug-output">Waiting for serial output...</pre></section>
 </section>
-</main><script>
+</main><script src="/clock.js"></script><script>
 let units=localStorage.getItem('kilnmanager.units')||'fahrenheit';const savedDark=localStorage.getItem('kilnmanager.dark')==='true';const savedDebug=localStorage.getItem('kilnmanager.debug')==='true';
 let currentTab='operations';let loadedProfilesList=[];let activeFilterCategory='all';let selectedModalProfileId=0;
 
@@ -341,7 +386,15 @@ async function startSelectedProfile(){if(!profileId){profileMessage.textContent=
 async function deleteSelectedProfile(){if(!profileId)return;await fetch('/api/profiles?id='+profileId,{method:'DELETE'});profileId=0;await loadProfiles();loadSelectedProfile()}
 function exportProfile(){if(profileId)window.location='/api/profile/export?id='+profileId}
 async function importProfile(){const file=profileFile.files[0];if(!file)return;const response=await fetch('/api/profiles/import',{method:'POST',headers:{'Content-Type':'application/json'},body:await file.text()});const result=await response.json();profileMessage.textContent=result.ok?'Profile imported':'Import rejected';if(result.ok){profileId=result.id;await loadProfiles();profileSelect.value=profileId;await loadSelectedProfile()}}
-async function refresh(){try{const s=await (await fetch('/api/status')).json();document.getElementById('readings').innerHTML=s.sensors.map((x,i)=>'Sensor '+(i+1)+': '+(x.valid?toDisplay(x.fahrenheit).toFixed(1)+' '+(units==='fahrenheit'?'F':'C'):'<span style="color:#a92323">Invalid ('+(x.fault||'error')+')</span>')).join('<br>')||'No sensors';target.value=toDisplay(s.targetFahrenheit).toFixed(1);mode.value=s.mode;showSafety(s);const fw=document.getElementById('fwVersion');if(fw&&s.firmwareVersion){fw.textContent=s.firmwareVersion+(s.firmwareUpdate==='rolled_back'?' (last update failed)':'');fw.style.color=s.firmwareUpdate==='rolled_back'?'#a92323':''}const sd=document.getElementById('sdStatus');if(sd){if(s.sdMounted){const sz=s.sdSizeMB>1024?(s.sdSizeMB/1024).toFixed(1)+' GB':s.sdSizeMB+' MB';sd.textContent='Detected ('+sz+')';sd.style.color='var(--accent)'}else{sd.textContent='Not detected';sd.style.color='var(--muted)'}}}catch(e){}}
+let clockSent=false,zonesFilled=false;
+async function useDeviceTime(){await sendClock({epochMs:Date.now(),zone:browserZone(),setZone:'ifUnset',force:true});refresh()}
+async function changeZone(z){await sendClock({zone:z,setZone:'always'});refresh()}
+// Without internet time the kiln takes its clock (and, if it has none, its time zone) from whoever loads this page.
+function updateClock(s){const c=s.clock;if(!c)return;if(!clockSent&&(!c.set||!c.zone)){clockSent=true;sendClock({epochMs:c.set?undefined:Date.now(),zone:browserZone(),setZone:'ifUnset'}).then(()=>setTimeout(refresh,300))}
+clockBanner.hidden=c.set;clockText.textContent=c.set?c.local+(c.source==='network'?' (internet time)':' (from a browser)'):'Not set';clockButton.hidden=c.source==='network';
+if(!zonesFilled){fillZones(zoneSelect,c.zone||browserZone());zonesFilled=true}else if(c.zone&&zoneSelect.value!==c.zone&&document.activeElement!==zoneSelect)zoneSelect.value=c.zone;
+wifiRow.hidden=!(s.wifiState==='offline'||s.wifiState==='recovery_ap')}
+async function refresh(){try{const s=await (await fetch('/api/status')).json();updateClock(s);document.getElementById('readings').innerHTML=s.sensors.map((x,i)=>'Sensor '+(i+1)+': '+(x.valid?toDisplay(x.fahrenheit).toFixed(1)+' '+(units==='fahrenheit'?'F':'C'):'<span style="color:#a92323">Invalid ('+(x.fault||'error')+')</span>')).join('<br>')||'No sensors';target.value=toDisplay(s.targetFahrenheit).toFixed(1);mode.value=s.mode;showSafety(s);const fw=document.getElementById('fwVersion');if(fw&&s.firmwareVersion){fw.textContent=s.firmwareVersion+(s.firmwareUpdate==='rolled_back'?' (last update failed)':'');fw.style.color=s.firmwareUpdate==='rolled_back'?'#a92323':''}const sd=document.getElementById('sdStatus');if(sd){if(s.sdMounted){const sz=s.sdSizeMB>1024?(s.sdSizeMB/1024).toFixed(1)+' GB':s.sdSizeMB+' MB';sd.textContent='Detected ('+sz+')';sd.style.color='var(--accent)'}else{sd.textContent='Not detected';sd.style.color='var(--muted)'}}}catch(e){}}
 async function refreshDebugLog(){if(!debugToggle.checked&&currentTab!=='manual')return;try{const response=await fetch('/api/debug/log');if(!response.ok)return;const dp=document.getElementById('debug-panel');if(dp)dp.style.display='block';debugOutput.textContent=await response.text();debugOutput.scrollTop=debugOutput.scrollHeight}catch(e){}}
 setTheme(savedDark);setDebugMenu(savedDebug);document.getElementById('units').value=units;updateUnitLabels();addSegment('ramp',false);loadProfiles();setInterval(refresh,2000);refresh();
 setInterval(refreshDebugLog,1000);refreshDebugLog();
@@ -369,6 +422,8 @@ setInterval(refreshDebugLog,1000);refreshDebugLog();
     server_.on("/api/wifi/scan", HTTP_POST, [this]() { handleWiFiScan(); });
     server_.on("/api/wifi/connect", HTTP_POST, [this]() { handleWiFiConnect(); });
     server_.on("/api/wifi/reset", HTTP_POST, [this]() { handleWiFiReset(); });
+    server_.on("/api/wifi/offline", HTTP_POST, [this]() { handleWiFiOffline(); });
+    server_.on("/api/clock", HTTP_POST, [this]() { handleClock(); });
     server_.on("/api/espnow/unpair", HTTP_POST, [this]() { handleEspNowUnpair(); });
     server_.on("/api/faults/clear", HTTP_POST, [this]() { handleClearFaults(); });
     server_.on("/api/firings", HTTP_GET, [this]() { sendFiringLogs(); });
@@ -424,7 +479,8 @@ void KilnWebServer::sendStatus() {
                   ",\"profileState\":" + String(static_cast<int>(controller_.profileState())) +
                   ",\"wifiState\":\"" + wifi_.stateName() +
                   "\",\"ip\":\"" + wifi_.ipAddress() +
-                  "\",\"firmwareVersion\":\"" KILN_FIRMWARE_VERSION
+                  "\",\"clock\":" + KilnClock::statusJson() +
+                  ",\"firmwareVersion\":\"" KILN_FIRMWARE_VERSION
                   "\",\"sdMounted\":" + String(sdMounted ? "true" : "false") +
                   ",\"sdSizeMB\":" + String(sdSizeMB) +
                   ",\"sdLogEnabled\":" + String(debugLog.isSdLoggingEnabled() ? "true" : "false") +
@@ -763,6 +819,30 @@ void KilnWebServer::handleEspNowUnpair() {
     }
     espNow_->unpair();
     server_.send(200, "application/json", "{\"ok\":true}");
+}
+
+void KilnWebServer::handleWiFiOffline() {
+    const bool ok = wifi_.useOffline();
+    server_.send(ok ? 200 : 409, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"only from setup\"}");
+}
+
+// POST /api/clock: epochMs (browser time, ms since 1970 UTC), force=1, zone (IANA name), tz (POSIX rule),
+// setZone=always|ifUnset. The time is applied only without internet time, and only if the clock is
+// unset unless force=1 (setup page, "Use this device's time"). Page loads send it automatically.
+void KilnWebServer::handleClock() {
+    bool timeApplied = false;
+    bool zoneApplied = false;
+    if (server_.hasArg("zone") && server_.hasArg("tz")) {
+        const bool always = server_.arg("setZone") == "always";
+        if (always || KilnClock::zoneName().isEmpty()) {
+            zoneApplied = KilnClock::setZone(server_.arg("zone"), server_.arg("tz"));
+        }
+    }
+    if (server_.hasArg("epochMs") && (server_.arg("force") == "1" || !KilnClock::isSet())) {
+        timeApplied = KilnClock::setFromDevice(strtoull(server_.arg("epochMs").c_str(), nullptr, 10));
+    }
+    server_.send(200, "application/json", String("{\"ok\":true,\"timeApplied\":") + (timeApplied ? "true" : "false") +
+                 ",\"zoneApplied\":" + (zoneApplied ? "true" : "false") + ",\"clock\":" + KilnClock::statusJson() + "}");
 }
 
 void KilnWebServer::handleWiFiReset() {

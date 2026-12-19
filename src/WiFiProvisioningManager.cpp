@@ -1,5 +1,6 @@
 #include "WiFiProvisioningManager.h"
 #include "DebugLog.h"
+#include "KilnClock.h"
 
 #include <ESPmDNS.h>
 #include <Preferences.h>
@@ -10,6 +11,7 @@ constexpr char kPreferenceNamespace[] = "wifi";
 constexpr char kHostName[] = "kilnmanager";
 constexpr char kSsidKey[] = "ssid";
 constexpr char kPasswordKey[] = "password";
+constexpr char kOfflineKey[] = "offline";
 }
 
 void WiFiProvisioningManager::begin() {
@@ -21,10 +23,11 @@ void WiFiProvisioningManager::begin() {
     preferences.begin(kPreferenceNamespace, true);
     stationSsid_ = preferences.getString(kSsidKey, "");
     stationPassword_ = preferences.getString(kPasswordKey, "");
+    offline_ = preferences.getBool(kOfflineKey, false);
     preferences.end();
 
     if (stationSsid_.isEmpty()) {
-        startAccessPoint(State::SetupAccessPoint);
+        startAccessPoint(offline_ ? State::Offline : State::SetupAccessPoint);
         return;
     }
     startStationConnection();
@@ -37,7 +40,7 @@ void WiFiProvisioningManager::update() {
         const int result = WiFi.scanComplete();
         if (result >= 0 || result == WIFI_SCAN_FAILED) {
             scanResultCount_ = result;
-            state_ = State::SetupAccessPoint;
+            state_ = stateBeforeScan_;
             stateChangedAtMs_ = now;
         }
         return;
@@ -46,7 +49,8 @@ void WiFiProvisioningManager::update() {
     if (state_ == State::Connecting) {
         if (WiFi.status() == WL_CONNECTED) {
             MDNS.begin(kHostName);
-            configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+            KilnClock::startNetworkTime(); // internet time replaces any time set from a browser
+            retryingFromRecovery_ = false;
             setupApDisableAtMs_ = setupApActive_ ? now + 5000 : 0;
             state_ = State::Connected;
             stateChangedAtMs_ = now;
@@ -55,6 +59,14 @@ void WiFiProvisioningManager::update() {
             return;
         }
         if (now - stateChangedAtMs_ >= kConnectionTimeoutMs) {
+            if (retryingFromRecovery_) {
+                // Still unreachable: stop trying, but keep the kiln's own network up for whoever is using it.
+                WiFi.disconnect(false, false);
+                state_ = State::RecoveryAccessPoint;
+                stateChangedAtMs_ = now;
+                retryingFromRecovery_ = false;
+                return;
+            }
             startAccessPoint(State::RecoveryAccessPoint);
             debugLog.print("Kiln Manager connection failed. Recovery SSID: ");
             debugLog.println(setupSsid_);
@@ -63,6 +75,14 @@ void WiFiProvisioningManager::update() {
             debugLog.print("Kiln Manager recovery IP: ");
             debugLog.println(WiFi.softAPIP().toString());
         }
+        return;
+    }
+
+    // The router may come back (a power cut can restart the kiln before the router is up).
+    if (state_ == State::RecoveryAccessPoint && !stationSsid_.isEmpty() && now - stateChangedAtMs_ >= kRecoveryRetryMs) {
+        debugLog.println("Kiln Manager retrying saved Wi-Fi.");
+        retryingFromRecovery_ = true;
+        startStationConnection();
         return;
     }
 
@@ -98,6 +118,7 @@ bool WiFiProvisioningManager::startScan() {
     if (WiFi.scanNetworks(true, true) == WIFI_SCAN_FAILED) {
         return false;
     }
+    stateBeforeScan_ = state_;
     state_ = State::Scanning;
     stateChangedAtMs_ = millis();
     return true;
@@ -135,10 +156,30 @@ bool WiFiProvisioningManager::connect(const String& ssid, const String& password
     preferences.begin(kPreferenceNamespace, false);
     preferences.putString(kSsidKey, ssid);
     preferences.putString(kPasswordKey, password);
+    preferences.remove(kOfflineKey);
     preferences.end();
     stationSsid_ = ssid;
     stationPassword_ = password;
+    offline_ = false;
+    retryingFromRecovery_ = false;
     startStationConnection();
+    return true;
+}
+
+bool WiFiProvisioningManager::useOffline() {
+    if (!isSetupMode()) {
+        return false;
+    }
+    Preferences preferences;
+    preferences.begin(kPreferenceNamespace, false);
+    preferences.putBool(kOfflineKey, true);
+    preferences.end();
+    offline_ = true;
+    if (state_ == State::SetupAccessPoint) {
+        state_ = State::Offline; // the access point is already up
+        stateChangedAtMs_ = millis();
+    }
+    debugLog.println("Kiln Manager set up without Wi-Fi.");
     return true;
 }
 
@@ -149,6 +190,7 @@ void WiFiProvisioningManager::clearCredentials() {
     preferences.end();
     stationSsid_.clear();
     stationPassword_.clear();
+    offline_ = false;
     startAccessPoint(State::SetupAccessPoint);
 }
 
@@ -161,12 +203,18 @@ const char* WiFiProvisioningManager::stateName() const {
     case State::Connecting: return "connecting";
     case State::Connected: return "connected";
     case State::RecoveryAccessPoint: return "recovery_ap";
+    case State::Offline: return "offline";
     }
     return "unknown";
 }
 
 bool WiFiProvisioningManager::isSetupMode() const {
-    return state_ == State::SetupAccessPoint || state_ == State::RecoveryAccessPoint || state_ == State::Scanning || (state_ == State::Connecting && setupApActive_);
+    return state_ == State::SetupAccessPoint || state_ == State::RecoveryAccessPoint || state_ == State::Offline ||
+           state_ == State::Scanning || (state_ == State::Connecting && setupApActive_);
+}
+
+bool WiFiProvisioningManager::needsSetup() const {
+    return stationSsid_.isEmpty() && !offline_;
 }
 
 String WiFiProvisioningManager::ipAddress() const {
@@ -179,7 +227,9 @@ String WiFiProvisioningManager::setupPassword() const { return setupPassword_; }
 void WiFiProvisioningManager::startAccessPoint(State state) {
     MDNS.end();
     WiFi.disconnect(true, true);
-    WiFi.mode(WIFI_AP);
+    // AP+station rather than AP only: ESP-NOW peers use the station interface, so the remote keeps
+    // working while the kiln runs its own network.
+    WiFi.mode(WIFI_AP_STA);
     WiFi.softAP(setupSsid_.c_str(), setupPassword_.c_str());
     setupApActive_ = true;
     state_ = state;

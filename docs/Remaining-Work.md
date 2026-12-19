@@ -122,6 +122,9 @@ Still open:
 - [ ] Restart-with-checkpoint: come up off and require operator resume or discard.
 - [ ] Detect USB versus battery power (VBUS divider to ADC) and add the PH2.0 battery. Expose the power source in status and telemetry.
 - [ ] Decide whether to keep the enlarged NVS partition.
+- [x] Clock without Wi-Fi (2026-12-19, `feature/offline-clock`): browser time set automatically while unset, internet time wins, time zone inferred from the browser and changeable in Settings; offline setup on the kiln's own network; recovery retries the saved Wi-Fi.
+- [ ] Test offline setup end to end on a phone (needs the saved Wi-Fi cleared, then re-entered), and a power cut without Wi-Fi (clock unset, set again on the next page load).
+- [ ] Optional: a battery-backed clock (for example a DS3231 on I2C) so the time survives power cuts without Wi-Fi or a browser.
 
 ### H. Web and API hardening
 

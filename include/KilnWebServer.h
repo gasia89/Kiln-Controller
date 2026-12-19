@@ -44,6 +44,8 @@ private:
     void handleWiFiScan();
     void handleWiFiConnect();
     void handleWiFiReset();
+    void handleWiFiOffline();
+    void handleClock();
     void handleEspNowUnpair();
     void handleClearFaults();
     void sendFiringLogs();

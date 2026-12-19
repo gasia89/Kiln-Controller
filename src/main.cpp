@@ -16,6 +16,7 @@
 #include "SafetyMonitor.h"
 #include "SdCardHeatingProfileRepository.h"
 #include "WiFiProvisioningManager.h"
+#include "KilnClock.h"
 
 namespace {
 constexpr uint8_t kThermocoupleDataPin = 14; // Pin labeled 14/D6
@@ -116,6 +117,7 @@ bool isAbnormalReset(esp_reset_reason_t reason) {
 void setup() {
     Serial.begin(115200);
     debugLog.begin(Serial);
+    KilnClock::begin();
     debugLog.println("KilnManager starting up...");
 
     if (sdProfiles.begin()) {
