@@ -34,6 +34,15 @@ pio run -t upload --upload-port COM8
 pio device monitor -p COM8 -b 115200
 ```
 
+The paired remote's firmware is in `remote/`, a separate PlatformIO project that shares the protocol and update headers in `include/`. Build it from that folder:
+
+```powershell
+cd remote
+pio run -t upload --upload-port COM8
+```
+
+Both boards appear as the same COM port; check the boot message (`KilnManager starting up...` or `Kiln Remote Hub`) before uploading.
+
 On first boot, connect to the secured setup access point, open its IP address, scan for nearby networks, select an SSID, and enter its Wi-Fi password. The device stores the credentials in ESP32 NVS and then reconnects in station mode. A failed station connection falls back to the setup access point.
 
 The firmware and web API use Fahrenheit as the single temperature unit. The UI converts values to Celsius locally when selected. The web API is intentionally small:
@@ -83,8 +92,8 @@ Bump `KILN_FIRMWARE_VERSION` in `include/FirmwareVersion.h` for each release. Te
 
 ### Updating the remote
 
-The same page updates the paired remote (needs the SD card and the admin password). Choose a remote `firmware.bin` (from `../KilnRemote/.pio/build/firebeetle2_remote/`) and press "Install on remote": the controller stores it on the SD card as `/firmware/remote.bin` and sends it to the remote over ESP-NOW (the remote shows a progress screen). The remote restarts into it and keeps it once it has been talking to the kiln for 30 s; if it crashes, is reset, or cannot reach the kiln within 3 minutes, it returns to its previous firmware and the page says why. With no file chosen, the button resends the stored version. The kiln must be idle and cool, as for controller updates.
+The same page updates the paired remote (needs the SD card and the admin password). Choose a remote `firmware.bin` (from `remote/.pio/build/firebeetle2_remote/`) and press "Install on remote": the controller stores it on the SD card as `/firmware/remote.bin` and sends it to the remote over ESP-NOW (the remote shows a progress screen). The remote restarts into it and keeps it once it has been talking to the kiln for 30 s; if it crashes, is reset, or cannot reach the kiln within 3 minutes, it returns to its previous firmware and the page says why. With no file chosen, the button resends the stored version. The kiln must be idle and cool, as for controller updates.
 
-Bump `REMOTE_FIRMWARE_VERSION` in `../KilnRemote/src/RemoteVersion.h` for each remote release. Remotes flashed before 2026-12-19 cannot be updated wirelessly; they need one USB upload (which also moves them to `min_spiffs.csv`; the pairing is kept).
+Bump `REMOTE_FIRMWARE_VERSION` in `remote/src/RemoteVersion.h` for each remote release. Remotes flashed before 2026-12-19 cannot be updated wirelessly; they need one USB upload (which also moves them to `min_spiffs.csv`; the pairing is kept).
 
 Boards flashed before 2026-12-19 need one USB upload to get the new partition table (`min_spiffs.csv`); Wi-Fi settings and the remote pairing are kept.

@@ -283,11 +283,11 @@ Special high-priority broadcast/unicast payload that immediately cuts SSR power 
 
 ## 5. Software Architecture & File Plan
 
-### 5.1 Kiln Remote Firmware Structure (`KilnRemote/`)
-The remote will be structured as a dedicated PlatformIO project or a multi-environment target within the repository.
+### 5.1 Kiln Remote Firmware Structure (`remote/`)
+The remote is a separate PlatformIO project in `remote/` of this repository (moved there 2026-12-19). It shares `include/EspNowProtocol.h` and the firmware update headers with the controller through `-I../include`. Today it is one `src/main.cpp` plus the update receiver; the layout below is the planned split.
 
 ```
-KilnRemote/
+remote/
   platformio.ini                         # Remote build environment (dfrobot_firebeetle2_esp32e)
   include/
     DisplayDriver.h                      # ST7365P SPI display & backlight driver

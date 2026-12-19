@@ -1,6 +1,6 @@
 # KilnManager Remaining Work
 
-Compiled 2026-12-13 (updated 2026-12-19) from `Kiln-Controller-Spec-V1.md`, `Kiln-Remote-Spec-V1.md`, the uncommitted working tree, and the sibling `../KilnRemote` project.
+Compiled 2026-12-13 (updated 2026-12-19) from `Kiln-Controller-Spec-V1.md`, `Kiln-Remote-Spec-V1.md`, the working tree, and the remote firmware (then `../KilnRemote`, now `remote/`).
 
 ## Status Summary
 
@@ -13,7 +13,7 @@ Compiled 2026-12-13 (updated 2026-12-19) from `Kiln-Controller-Spec-V1.md`, `Kil
 - SD card logging with retention, debug console, 3-tab Web UI.
 - Safety monitor with latched faults, PID control, profile holds, ESP-NOW remote (pairing, buttons, manual power, channel following), and per-firing CSV logs (fd9d0b0, 2026-12-18).
 
-### Done, not yet committed (2026-12-19)
+### Committed 2026-12-19 (d1fb013, remote in `remote/`)
 
 - Over-the-air updates step 1 (controller updates itself, admin password, trial and rollback, progress page) and step 2 (controller updates the paired remote over ESP-NOW), both verified on hardware.
 - `UploadGuard`: firmware uploads no longer trip the loop watchdog; SD debug logs readable at `/api/debug/log?files=1` and `?file=`.
@@ -23,7 +23,7 @@ Compiled 2026-12-13 (updated 2026-12-19) from `Kiln-Controller-Spec-V1.md`, `Kil
 
 ### A. Finish and land the in-flight work
 
-- [x] `../KilnRemote` is under git (its own local repository since 2026-12-18, no GitHub remote yet). Whether it moves into this repository is still open.
+- [x] The remote firmware is under git: its own repository from 2026-12-18, moved into `remote/` of this repository with its history on 2026-12-19.
 - [x] ~~Commit the paired-SSR refactor separately from the ESP-NOW work.~~ Already in the history (it is in the initial controller commit).
 - [ ] Verify with a low-voltage indicator that GPIO 25 and 26 always switch together, including at boot.
 - [x] Mark stale decision-log rows (2026-09-09 independent channels, 2026-09-13 single SSR) as superseded.
