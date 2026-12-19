@@ -16,7 +16,35 @@
 #define SD_CS_PIN D8    // GPIO 5 (Screen MicroSD CS)
 
 DFRobot_Touch_GT911_IPS touch(0X5D, TOUCH_RST, TOUCH_INT);
-DFRobot_ST7365P_320x480_HW_SPI screen(TFT_DC, TFT_CS, TFT_RST, TFT_BL);
+// Adds a bulk pixel push to the DFRobot driver. Drawing text straight to the panel sends
+// three commands plus coordinates for every pixel (thousands per card), and repeated card
+// redraws done that way were knocking the ST7365P out (blank screen, backlight on). Cards are
+// drawn into an in-memory canvas and sent with one address window and a run of pixel data.
+class PanelScreen : public DFRobot_ST7365P_320x480_HW_SPI {
+public:
+    using DFRobot_ST7365P_320x480_HW_SPI::DFRobot_ST7365P_320x480_HW_SPI;
+
+    // Sends the top-left w x h region of the canvas to the panel at (x, y).
+    void pushCanvas(int16_t x, int16_t y, GFXcanvas16& canvas, uint16_t w, uint16_t h) {
+        const uint16_t stride = canvas.width();
+        const uint16_t* pixels = canvas.getBuffer();
+        if (pixels == nullptr || w > stride || h > canvas.height()) {
+            return;
+        }
+        static uint8_t row[480 * 3];
+        if (w > 480) {
+            return;
+        }
+        setDisplayArea(static_cast<uint16_t>(x), static_cast<uint16_t>(y), w, h);
+        for (uint16_t r = 0; r < h; ++r) {
+            for (uint16_t c = 0; c < w; ++c) {
+                rgb565ToRGB666(&row[c * 3], pixels[r * stride + c]);
+            }
+            sendColor(row, static_cast<uint32_t>(w) * 3U);
+        }
+    }
+};
+PanelScreen screen(TFT_DC, TFT_CS, TFT_RST, TFT_BL);
 
 // UI Color Palette (RGB565)
 #define C_BG            0x0000  // Pure Black
@@ -51,6 +79,9 @@ struct DiscoveredKiln {
     uint32_t lastSeenMs = 0;
     bool active = false;
     uint8_t channel = 1;
+    bool paired = false;          // Kiln accepted us as its master remote
+    bool pairRejected = false;    // Kiln is paired to a different remote (read-only for us)
+    uint32_t lastPairAttemptMs = 0;
     EspNowTelemetryPayload telemetry = {};
 };
 
@@ -61,6 +92,11 @@ uint32_t lastPingMs = 0;
 uint32_t lastTelemetryUiUpdateMs = 0;
 uint8_t currentChannel = 1;
 uint8_t manualPowerSelection = 50;
+uint16_t txSequenceNumber = 0;
+
+constexpr uint32_t kPairRetryMs = 2000;
+constexpr uint32_t kPairRejectedRetryMs = 10000;
+constexpr uint32_t kHeartbeatIntervalMs = 1000;
 
 // Guards concurrent access to kilns[] between the ESP-NOW receive task and the main loop
 portMUX_TYPE kilnsMux = portMUX_INITIALIZER_UNLOCKED;
@@ -163,7 +199,7 @@ void sendRemotePacket(const uint8_t* destMac, EspNowMessageType msgType, const v
     header.magic[1] = kEspNowMagic1;
     header.protocolVersion = kEspNowProtocolVersion;
     header.msgType = msgType;
-    header.sequenceNumber = 1;
+    header.sequenceNumber = ++txSequenceNumber;
     header.payloadLength = payloadLen;
 
     memcpy(buffer, &header, sizeof(EspNowPacketHeader));
@@ -181,8 +217,20 @@ void sendDiscoveryPing() {
     sendRemotePacket(kBroadcastMac, EspNowMessageType::DiscoveryPing, &ping, sizeof(ping));
 }
 
+void sendPairRequest(const uint8_t* kilnMac) {
+    EspNowPairRequestPayload req = {};
+    WiFi.macAddress(req.remoteMac);
+    strncpy(req.remoteAlias, "KilnRemote-V1", sizeof(req.remoteAlias) - 1);
+    sendRemotePacket(kilnMac, EspNowMessageType::PairRequest, &req, sizeof(req));
+}
+
 void sendKilnCommand(RemoteCommand cmd, uint8_t param = 0) {
     if (!kilns[selectedKilnIndex].active) {
+        return;
+    }
+    // Kilns only accept control commands from their paired master remote. Stop is always allowed.
+    if (cmd != RemoteCommand::Stop && !kilns[selectedKilnIndex].paired) {
+        Serial.printf(">>> [CMD] Kiln %s is not paired with this remote; command ignored <<<\n", kilns[selectedKilnIndex].name);
         return;
     }
 
@@ -190,6 +238,8 @@ void sendKilnCommand(RemoteCommand cmd, uint8_t param = 0) {
     payload.cmd = cmd;
 
     if (cmd == RemoteCommand::StartProfile) {
+        // TODO(Phase 4): pick from the kiln's profile list once ProfileListReq/Resp exists.
+        // The kiln rejects unknown IDs (CommandError::ProfileNotFound) rather than substituting one.
         strncpy(payload.data.startProfile.profileId, "1", sizeof(payload.data.startProfile.profileId) - 1);
     } else if (cmd == RemoteCommand::SetManualPower) {
         payload.data.manualPower.powerPercent = param;
@@ -198,7 +248,30 @@ void sendKilnCommand(RemoteCommand cmd, uint8_t param = 0) {
     sendRemotePacket(kilns[selectedKilnIndex].mac, EspNowMessageType::CommandAction, &payload, sizeof(payload));
 }
 
-// ESP-NOW Receive Callback
+// Returns the slot holding this MAC, or claims the first free slot. Caller holds kilnsMux.
+// Returns kMaxKilns when the table is full. Sets isNew when a slot was claimed.
+size_t findOrClaimKilnSlotLocked(const uint8_t* mac, bool& isNew) {
+    isNew = false;
+    for (size_t i = 0; i < kMaxKilns; ++i) {
+        if (kilns[i].active && memcmp(kilns[i].mac, mac, 6) == 0) {
+            return i;
+        }
+    }
+    for (size_t i = 0; i < kMaxKilns; ++i) {
+        if (!kilns[i].active) {
+            kilns[i] = DiscoveredKiln();
+            memcpy(kilns[i].mac, mac, 6);
+            snprintf(kilns[i].name, sizeof(kilns[i].name), "Kiln #%u", static_cast<unsigned>(i + 1));
+            kilns[i].active = true;
+            kilns[i].channel = currentChannel;
+            isNew = true;
+            return i;
+        }
+    }
+    return kMaxKilns;
+}
+
+// ESP-NOW Receive Callback (runs on the Wi-Fi task; keep it short)
 void onDataRecv(const uint8_t* senderMac, const uint8_t* data, int dataLen) {
     if (dataLen < static_cast<int>(sizeof(EspNowPacketHeader))) {
         return;
@@ -210,31 +283,26 @@ void onDataRecv(const uint8_t* senderMac, const uint8_t* data, int dataLen) {
     }
 
     const uint8_t* payloadPtr = data + sizeof(EspNowPacketHeader);
-    const uint16_t payloadLen = header->payloadLength;
+    uint16_t payloadLen = header->payloadLength;
+    if (sizeof(EspNowPacketHeader) + payloadLen > static_cast<size_t>(dataLen)) {
+        return; // Truncated frame
+    }
+
+    bool isNew = false;
+    size_t slot = kMaxKilns;
 
     if (header->msgType == EspNowMessageType::DiscoveryPong) {
         if (payloadLen >= sizeof(EspNowDiscoveryPongPayload)) {
-            const auto* pong = reinterpret_cast<const EspNowDiscoveryPongPayload*>(payloadPtr);
-            uint8_t newPeerMac[6] = {};
-            bool needsPeerAdd = false;
+            EspNowDiscoveryPongPayload pong;
+            memcpy(&pong, payloadPtr, sizeof(pong));
             portENTER_CRITICAL(&kilnsMux);
-            for (size_t i = 0; i < kMaxKilns; ++i) {
-                if (!kilns[i].active || memcmp(kilns[i].mac, pong->kilnMac, 6) == 0) {
-                    memcpy(kilns[i].mac, pong->kilnMac, 6);
-                    strncpy(kilns[i].name, pong->kilnName, sizeof(kilns[i].name) - 1);
-                    kilns[i].name[sizeof(kilns[i].name) - 1] = '\0';
-                    kilns[i].lastSeenMs = millis();
-                    kilns[i].active = true;
-                    kilns[i].channel = currentChannel;
-                    memcpy(newPeerMac, kilns[i].mac, 6);
-                    needsPeerAdd = true;
-                    break;
-                }
+            slot = findOrClaimKilnSlotLocked(senderMac, isNew);
+            if (slot < kMaxKilns) {
+                strncpy(kilns[slot].name, pong.kilnName, sizeof(kilns[slot].name) - 1);
+                kilns[slot].name[sizeof(kilns[slot].name) - 1] = '\0';
+                kilns[slot].lastSeenMs = millis();
             }
             portEXIT_CRITICAL(&kilnsMux);
-            if (needsPeerAdd) {
-                ensurePeer(newPeerMac);
-            }
         }
     } else if (header->msgType == EspNowMessageType::Telemetry) {
         if (payloadLen >= 28) {
@@ -247,30 +315,83 @@ void onDataRecv(const uint8_t* senderMac, const uint8_t* data, int dataLen) {
             telem.activeProfileName[sizeof(telem.activeProfileName) - 1] = '\0';
             telem.activeSegmentName[sizeof(telem.activeSegmentName) - 1] = '\0';
 
-            uint8_t newPeerMac[6] = {};
-            bool needsPeerAdd = false;
             portENTER_CRITICAL(&kilnsMux);
-            for (size_t i = 0; i < kMaxKilns; ++i) {
-                if (kilns[i].active && memcmp(kilns[i].mac, senderMac, 6) == 0) {
-                    kilns[i].telemetry = telem;
-                    kilns[i].lastSeenMs = millis();
-                    break;
-                } else if (!kilns[i].active) {
-                    memcpy(kilns[i].mac, senderMac, 6);
-                    snprintf(kilns[i].name, sizeof(kilns[i].name), "Kiln #%u", static_cast<unsigned>(i + 1));
-                    kilns[i].telemetry = telem;
-                    kilns[i].lastSeenMs = millis();
-                    kilns[i].active = true;
-                    kilns[i].channel = currentChannel;
-                    memcpy(newPeerMac, kilns[i].mac, 6);
-                    needsPeerAdd = true;
-                    break;
-                }
+            slot = findOrClaimKilnSlotLocked(senderMac, isNew);
+            if (slot < kMaxKilns) {
+                kilns[slot].telemetry = telem;
+                kilns[slot].lastSeenMs = millis();
             }
             portEXIT_CRITICAL(&kilnsMux);
-            if (needsPeerAdd) {
-                ensurePeer(newPeerMac);
+        }
+    } else if (header->msgType == EspNowMessageType::PairResponse) {
+        if (payloadLen >= sizeof(EspNowPairResponsePayload)) {
+            EspNowPairResponsePayload resp;
+            memcpy(&resp, payloadPtr, sizeof(resp));
+            portENTER_CRITICAL(&kilnsMux);
+            slot = findOrClaimKilnSlotLocked(senderMac, isNew);
+            if (slot < kMaxKilns) {
+                kilns[slot].paired = resp.success != 0;
+                kilns[slot].pairRejected = resp.success == 0;
+                kilns[slot].lastSeenMs = millis();
             }
+            portEXIT_CRITICAL(&kilnsMux);
+            Serial.printf("[PAIR] Kiln %02X:%02X:%02X:%02X:%02X:%02X %s\n", senderMac[0], senderMac[1], senderMac[2],
+                senderMac[3], senderMac[4], senderMac[5], resp.success ? "accepted pairing" : "rejected pairing (owned by another remote)");
+        }
+    } else if (header->msgType == EspNowMessageType::CommandAck) {
+        if (payloadLen >= sizeof(EspNowCommandAckPayload)) {
+            EspNowCommandAckPayload ack;
+            memcpy(&ack, payloadPtr, sizeof(ack));
+            Serial.printf("[CMD ACK] cmd=%u success=%u error=%u\n", static_cast<unsigned>(ack.cmd), ack.success, ack.errorCode);
+            if (ack.errorCode == static_cast<uint8_t>(CommandError::NotPaired)) {
+                portENTER_CRITICAL(&kilnsMux);
+                slot = findOrClaimKilnSlotLocked(senderMac, isNew);
+                if (slot < kMaxKilns) {
+                    kilns[slot].paired = false; // Kiln forgot us (e.g. unpaired from its web UI); re-pair
+                }
+                portEXIT_CRITICAL(&kilnsMux);
+            }
+        }
+    }
+
+    if (isNew) {
+        ensurePeer(senderMac);
+    }
+}
+
+// Pairs with newly discovered kilns and keeps the link alive for paired ones.
+// Runs on the main loop, never in the ESP-NOW callback.
+void serviceKilnLinks(uint32_t now) {
+    static uint32_t lastHeartbeatSentMs = 0;
+    const bool heartbeatDue = now - lastHeartbeatSentMs >= kHeartbeatIntervalMs;
+    if (heartbeatDue) {
+        lastHeartbeatSentMs = now;
+    }
+
+    for (size_t i = 0; i < kMaxKilns; ++i) {
+        uint8_t mac[6];
+        bool active, paired, rejected, pairDue = false;
+        portENTER_CRITICAL(&kilnsMux);
+        active = kilns[i].active;
+        paired = kilns[i].paired;
+        rejected = kilns[i].pairRejected;
+        memcpy(mac, kilns[i].mac, 6);
+        if (active && !paired) {
+            const uint32_t retryMs = rejected ? kPairRejectedRetryMs : kPairRetryMs;
+            if (kilns[i].lastPairAttemptMs == 0 || now - kilns[i].lastPairAttemptMs >= retryMs) {
+                kilns[i].lastPairAttemptMs = now;
+                pairDue = true;
+            }
+        }
+        portEXIT_CRITICAL(&kilnsMux);
+
+        if (!active) {
+            continue;
+        }
+        if (pairDue) {
+            sendPairRequest(mac);
+        } else if (paired && heartbeatDue) {
+            sendRemotePacket(mac, EspNowMessageType::HeartbeatAck, nullptr, 0);
         }
     }
 }
@@ -316,13 +437,13 @@ void drawGridStaticFrame() {
     screen.drawFastHLine(0, 34, 480, C_ORANGE);
 
     screen.setTextWrap(false);
+    screen.setTextSize(2);
     screen.setCursor(10, 9);
     screen.setTextColor(C_TEXT_WHITE, C_HEADER_BG);
-    screen.setTextSize(2);
     screen.print("KILN FLEET");
 
-    screen.setCursor(140, 13);
     screen.setTextSize(1);
+    screen.setCursor(140, 13);
     screen.setTextColor(C_ORANGE, C_HEADER_BG);
     screen.printf("ESP-NOW (Ch %u)", currentChannel);
     lastGridChannel = currentChannel;
@@ -330,9 +451,9 @@ void drawGridStaticFrame() {
     // Global E-Stop Button in Header
     screen.fillRect(350, 4, 120, 26, C_RED_BTN);
     screen.drawRect(350, 4, 120, 26, C_TEXT_WHITE);
+    screen.setTextSize(1);
     screen.setCursor(362, 11);
     screen.setTextColor(C_TEXT_WHITE, C_RED_BTN);
-    screen.setTextSize(1);
     screen.print("! GLOBAL E-STOP");
 
     // Draw Card Outlines
@@ -341,6 +462,36 @@ void drawGridStaticFrame() {
         screen.fillRect(b.x, b.y, b.w, b.h, C_CARD_BG);
         screen.drawRect(b.x, b.y, b.w, b.h, C_CARD_BORDER);
     }
+}
+
+// DFRobot_GDL's bundled Adafruit_GFX::setTextSize() does a line feed (x = 0, y += 10 * old size)
+// when the size changes while the cursor is not at x = 0. Always call setTextSize() before setCursor().
+// One reusable off-screen buffer, sized for the largest region redrawn (detail cards, 230 x 203;
+// ~93 KB), allocated on first use. Grid and detail cards draw into its top-left corner.
+// Prints a temperature in large text at (x, y) with small "deg F" units just after it,
+// bottom-aligned with the digits. Classic font: 6 px advance and 7 px glyph height per size step.
+void printTemperature(Adafruit_GFX& g, int16_t x, int16_t y, uint8_t size, float fahrenheit, uint16_t color, uint16_t bg) {
+    char text[12];
+    snprintf(text, sizeof(text), "%.1f", fahrenheit);
+    g.setTextSize(size);
+    g.setCursor(x, y);
+    g.setTextColor(color, bg);
+    g.print(text);
+    g.setTextSize(1);
+    g.setCursor(x + static_cast<int16_t>(strlen(text)) * 6 * size + 4, y + 7 * size - 7);
+    g.setTextColor(C_TEXT_GRAY, bg);
+    g.print("deg F");
+}
+
+GFXcanvas16& uiCanvas() {
+    static GFXcanvas16 canvas(230, 203);
+    static bool reported = false;
+    if (!reported) {
+        reported = true;
+        Serial.printf("UI canvas %s; free heap %u bytes, largest block %u\n", canvas.getBuffer() ? "allocated" : "ALLOCATION FAILED",
+            static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
+    }
+    return canvas;
 }
 
 void updateGridTelemetry(bool forceRedraw = false) {
@@ -356,8 +507,8 @@ void updateGridTelemetry(bool forceRedraw = false) {
     if (currentChannel != lastGridChannel) {
         lastGridChannel = currentChannel;
         screen.fillRect(140, 10, 160, 20, C_HEADER_BG);
-        screen.setCursor(140, 13);
         screen.setTextSize(1);
+        screen.setCursor(140, 13);
         screen.setTextColor(C_ORANGE, C_HEADER_BG);
         screen.printf("ESP-NOW (Ch %u)", currentChannel);
     }
@@ -387,74 +538,75 @@ void updateGridTelemetry(bool forceRedraw = false) {
         lastGridActive[i] = k.active;
         lastGridTelem[i] = k.telemetry;
 
-        // Clear only the inside of this specific card
-        screen.fillRect(b.x + 2, b.y + 2, b.w - 4, b.h - 4, C_CARD_BG);
+        // Draw the whole card (border included) off-screen, then send it in one write.
+        GFXcanvas16& card = uiCanvas();
+        if (card.getBuffer() == nullptr) {
+            continue; // Out of memory; skip rather than fall back to per-pixel drawing
+        }
+        card.fillScreen(C_CARD_BG);
+        card.drawRect(0, 0, b.w, b.h, C_CARD_BORDER);
+        card.setTextWrap(false);
 
         if (!k.active) {
-            screen.setCursor(b.x + 15, b.y + 35);
-            screen.setTextColor(C_TEXT_MUTED, C_CARD_BG);
-            screen.setTextSize(1);
-            screen.printf("Slot #%u: Empty", static_cast<unsigned>(i + 1));
+            card.setTextSize(1);
+            card.setCursor(15, 35);
+            card.setTextColor(C_TEXT_MUTED, C_CARD_BG);
+            card.printf("Slot #%u: Empty", static_cast<unsigned>(i + 1));
 
-            screen.setCursor(b.x + 15, b.y + 55);
-            screen.setTextColor(C_TEXT_GRAY, C_CARD_BG);
-            screen.printf("Searching on RF Ch %u...", currentChannel);
+            card.setCursor(15, 55);
+            card.setTextColor(C_TEXT_GRAY, C_CARD_BG);
+            card.printf("Searching on RF Ch %u...", currentChannel);
 
-            screen.setCursor(b.x + 15, b.y + 85);
-            screen.setTextColor(C_TEXT_MUTED, C_CARD_BG);
-            screen.print("(Power on Kiln Controller)");
+            card.setCursor(15, 85);
+            card.setTextColor(C_TEXT_MUTED, C_CARD_BG);
+            card.print("(Power on Kiln Controller)");
+            screen.pushCanvas(b.x, b.y, card, b.w, b.h);
             continue;
         }
 
         // 1. Kiln Name & Status Badge
-        screen.setCursor(b.x + 10, b.y + 10);
-        screen.setTextColor(C_ORANGE, C_CARD_BG);
-        screen.setTextSize(2);
-        screen.printf("%.23s", k.name);
-
-        // State Pill
+        // State Pill (drawn first so the name can be cut to the space left of it)
         uint16_t stateCol = kilnStateToColor(k.telemetry.kilnState);
         const char* stateStr = kilnStateToString(k.telemetry.kilnState);
         int pillW = strlen(stateStr) * 6 + 10;
-        int pillX = b.x + b.w - pillW - 8;
-        screen.fillRect(pillX, b.y + 8, pillW, 16, 0x0000);
-        screen.drawRect(pillX, b.y + 8, pillW, 16, stateCol);
-        screen.setCursor(pillX + 5, b.y + 12);
-        screen.setTextColor(stateCol, 0x0000);
-        screen.setTextSize(1);
-        screen.print(stateStr);
+        int pillX = b.w - pillW - 8;
+        const int nameChars = (pillX - 6 - 10) / 12; // size-2 glyphs are 12 px wide
 
-        screen.drawFastHLine(b.x + 10, b.y + 30, b.w - 20, C_CARD_BORDER);
+        card.setTextSize(2);
+        card.setCursor(10, 10);
+        card.setTextColor(C_ORANGE, C_CARD_BG);
+        card.printf("%.*s", nameChars > 0 ? nameChars : 0, k.name);
+        card.fillRect(pillX, 8, pillW, 16, 0x0000);
+        card.drawRect(pillX, 8, pillW, 16, stateCol);
+        card.setTextSize(1);
+        card.setCursor(pillX + 5, 12);
+        card.setTextColor(stateCol, 0x0000);
+        card.print(stateStr);
 
-        // 2. Primary Temperature (Sensor 0)
+        card.drawFastHLine(10, 30, b.w - 20, C_CARD_BORDER);
+
+        // 2. Primary Temperature (Sensor 0): size-3 digits occupy y 38..58, 13 px above the mode line
         float primaryTempF = (k.telemetry.sensorValidityMask & 0x01) ? celsiusToFahrenheit(k.telemetry.currentTempC[0]) : 0.0F;
-        screen.setCursor(b.x + 10, b.y + 40);
-        screen.setTextColor(C_TEXT_WHITE, C_CARD_BG);
-        screen.setTextSize(3);
-        screen.printf("%.1f", primaryTempF);
-
-        screen.setCursor(b.x + 105, b.y + 46);
-        screen.setTextSize(1);
-        screen.setTextColor(C_TEXT_GRAY, C_CARD_BG);
-        screen.print(" deg F");
+        printTemperature(card, 10, 38, 3, primaryTempF, C_TEXT_WHITE, C_CARD_BG);
 
         // 3. Profile Name or Manual Mode
-        screen.setCursor(b.x + 10, b.y + 72);
-        screen.setTextSize(1);
-        screen.setTextColor(C_CYAN, C_CARD_BG);
+        card.setTextSize(1);
+        card.setCursor(10, 72);
+        card.setTextColor(C_CYAN, C_CARD_BG);
         if (k.telemetry.kilnState == KilnState::Manual) {
-            screen.printf("Mode: Manual (%u%% Power)", k.telemetry.ssrDutyPercent);
+            card.printf("Mode: Manual (%u%% Power)", k.telemetry.ssrDutyPercent);
         } else if (k.telemetry.kilnState == KilnState::ProfileRunning || k.telemetry.kilnState == KilnState::Paused) {
-            screen.printf("Profile: %.31s", k.telemetry.activeProfileName[0] ? k.telemetry.activeProfileName : "Active");
+            card.printf("Profile: %.31s", k.telemetry.activeProfileName[0] ? k.telemetry.activeProfileName : "Active");
         } else {
-            screen.print("Profile: Standby / Idle");
+            card.print("Profile: Standby / Idle");
         }
 
         // 4. Touch to expand prompt
-        screen.setCursor(b.x + 10, b.y + 98);
-        screen.setTextColor(C_GREEN, C_CARD_BG);
-        screen.setTextSize(1);
-        screen.print("[ Touch to Open Fullscreen > ]");
+        card.setTextSize(1);
+        card.setCursor(10, 98);
+        card.setTextColor(C_GREEN, C_CARD_BG);
+        card.print("[ Touch to Open Fullscreen > ]");
+        screen.pushCanvas(b.x, b.y, card, b.w, b.h);
     }
 }
 
@@ -481,130 +633,58 @@ void drawDetailStaticFrame() {
     // [< BACK] Button (x: 8..98, y: 4..30)
     screen.fillRect(8, 4, 90, 26, C_BLUE);
     screen.drawRect(8, 4, 90, 26, C_TEXT_WHITE);
+    screen.setTextSize(1);
     screen.setCursor(14, 11);
     screen.setTextColor(C_TEXT_WHITE, C_BLUE);
-    screen.setTextSize(1);
     screen.print("< FLEET GRID");
 
     // Title placed clearly to the right of the button (x: 108..370)
+    screen.setTextSize(2);
     screen.setCursor(108, 9);
     screen.setTextColor(C_ORANGE, C_HEADER_BG);
-    screen.setTextSize(2);
-    screen.printf("%.23s", k.active ? k.name : "KILN DETAIL");
+    screen.printf("%.21s", k.active ? k.name : "KILN DETAIL"); // 108 + 21 * 12 = 360, clear of E-STOP at 380
 
     // [!] E-STOP Button (x: 380..472, y: 4..30)
     screen.fillRect(380, 4, 92, 26, C_RED_BTN);
     screen.drawRect(380, 4, 92, 26, C_TEXT_WHITE);
+    screen.setTextSize(1);
     screen.setCursor(398, 11);
     screen.setTextColor(C_TEXT_WHITE, C_RED_BTN);
-    screen.setTextSize(1);
     screen.print("! E-STOP");
 
-    // 2. Left Card: Thermal & Chamber State (x: 10..230, y: 42..245)
-    screen.fillRect(10, 42, 220, 203, C_CARD_BG);
-    screen.drawRect(10, 42, 220, 203, C_CARD_BORDER);
-
-    screen.setCursor(20, 50);
-    screen.setTextColor(C_ORANGE, C_CARD_BG);
-    screen.setTextSize(2);
-    screen.print("CHAMBER STATUS");
-    screen.drawFastHLine(20, 70, 200, C_CARD_BORDER);
-
-    screen.setCursor(140, 84);
-    screen.setTextColor(C_TEXT_GRAY, C_CARD_BG);
-    screen.setTextSize(2);
-    screen.print(" deg F");
-
-    screen.setTextSize(1);
-    screen.setCursor(20, 122);
-    screen.setTextColor(C_TEXT_WHITE, C_CARD_BG);
-    screen.print("State:");
-
-    screen.setCursor(20, 142);
-    screen.setTextColor(C_TEXT_WHITE, C_CARD_BG);
-    screen.print("Setpoint:");
-
-    screen.setCursor(20, 162);
-    screen.setTextColor(C_TEXT_WHITE, C_CARD_BG);
-    screen.print("Heater:");
-
-    screen.setCursor(20, 182);
-    screen.setTextColor(C_TEXT_WHITE, C_CARD_BG);
-    screen.print("Sensors:");
-
-    screen.setCursor(20, 202);
-    screen.setTextColor(C_TEXT_GRAY, C_CARD_BG);
-    screen.print("Gradient:");
-
-    screen.setCursor(20, 222);
-    screen.setTextColor(C_TEXT_MUTED, C_CARD_BG);
-    screen.print("Uptime:");
-
-    // 3. Right Card: Operation, Step & Progress (x: 240..470, y: 42..245)
-    screen.fillRect(240, 42, 230, 203, C_CARD_BG);
-    screen.drawRect(240, 42, 230, 203, C_CARD_BORDER);
-
-    screen.setCursor(250, 50);
-    screen.setTextColor(C_CYAN, C_CARD_BG);
-    screen.setTextSize(2);
-    screen.print("SCHEDULE PROGRESS");
-    screen.drawFastHLine(250, 70, 210, C_CARD_BORDER);
-
-    screen.setTextSize(1);
-    screen.setCursor(250, 78);
-    screen.setTextColor(C_TEXT_GRAY, C_CARD_BG);
-    screen.print("Profile:");
-
-    screen.setCursor(250, 124);
-    screen.setTextColor(C_TEXT_WHITE, C_CARD_BG);
-    screen.print("Total Duration:");
-
-    screen.setCursor(250, 142);
-    screen.setTextColor(C_TEXT_WHITE, C_CARD_BG);
-    screen.print("Elapsed Time:");
-
-    screen.setCursor(250, 162);
-    screen.setTextColor(C_TEXT_WHITE, C_CARD_BG);
-    screen.print("Progress:");
-
-    // Progress Bar Outline (x: 250..455, y: 180..196)
-    screen.drawRect(250, 180, 205, 18, C_CARD_BORDER);
-
-    screen.setCursor(250, 210);
-    screen.setTextColor(C_TEXT_MUTED, C_CARD_BG);
-    screen.print("Step Elapsed:");
+    // 2-3. The two cards (x: 10..230 and 240..470, y: 42..245) are drawn by updateDetailTelemetry.
 
     // 4. Bottom Control Bar Buttons (y: 254..312)
     // [ START ] Button (Green)
     screen.fillRect(10, 254, 105, 58, C_GREEN_BTN);
     screen.drawRect(10, 254, 105, 58, C_TEXT_WHITE);
+    screen.setTextSize(2);
     screen.setCursor(32, 274);
     screen.setTextColor(C_TEXT_WHITE, C_GREEN_BTN);
-    screen.setTextSize(2);
     screen.print("START");
 
     // [ PAUSE ] Button (Cyan)
     screen.fillRect(125, 254, 105, 58, 0x032E);
     screen.drawRect(125, 254, 105, 58, C_TEXT_WHITE);
+    screen.setTextSize(2);
     screen.setCursor(145, 274);
     screen.setTextColor(C_TEXT_WHITE, 0x032E);
-    screen.setTextSize(2);
     screen.print("PAUSE");
 
     // [ STOP ] Button (Red)
     screen.fillRect(240, 254, 105, 58, C_RED_BTN);
     screen.drawRect(240, 254, 105, 58, C_TEXT_WHITE);
+    screen.setTextSize(2);
     screen.setCursor(266, 274);
     screen.setTextColor(C_TEXT_WHITE, C_RED_BTN);
-    screen.setTextSize(2);
     screen.print("STOP");
 
     // [ MANUAL ] Button (Orange)
     screen.fillRect(355, 254, 115, 58, 0x8280);
     screen.drawRect(355, 254, 115, 58, C_TEXT_WHITE);
+    screen.setTextSize(2);
     screen.setCursor(375, 274);
     screen.setTextColor(C_TEXT_WHITE, 0x8280);
-    screen.setTextSize(2);
     screen.print("MANUAL");
 }
 
@@ -624,130 +704,156 @@ void updateDetailTelemetry(bool forceRedraw = false) {
     lastDetailActive = k.active;
     lastDetailTelem = k.telemetry;
 
+    GFXcanvas16& card = uiCanvas();
+    if (card.getBuffer() == nullptr) {
+        return; // Out of memory; skip rather than fall back to per-pixel drawing
+    }
+    card.setTextWrap(false);
+
+    const float tempTopF = (k.telemetry.sensorValidityMask & 0x01) ? celsiusToFahrenheit(k.telemetry.currentTempC[0]) : 0.0F;
+    const float tempBotF = (k.telemetry.sensorValidityMask & 0x02) ? celsiusToFahrenheit(k.telemetry.currentTempC[1]) : 0.0F;
+    const float targetF = celsiusToFahrenheit(k.telemetry.targetTempC);
+
+    // --- Left card: chamber status (screen x 10..230, y 42..245) ---
+    card.fillScreen(C_CARD_BG);
+    card.drawRect(0, 0, 220, 203, C_CARD_BORDER);
+    card.setTextSize(2);
+    card.setCursor(10, 8);
+    card.setTextColor(C_ORANGE, C_CARD_BG);
+    card.print("CHAMBER STATUS");
+    card.drawFastHLine(10, 28, 200, C_CARD_BORDER);
+
     if (!k.active) {
-        screen.fillRect(12, 72, 216, 171, C_CARD_BG);
-        screen.setCursor(20, 100);
-        screen.setTextColor(C_RED_BTN, C_CARD_BG);
-        screen.setTextSize(2);
-        screen.print("KILN OFFLINE");
-        screen.setCursor(20, 130);
-        screen.setTextColor(C_TEXT_GRAY, C_CARD_BG);
-        screen.setTextSize(1);
-        screen.print("Waiting for ESP-NOW link...");
-
-        screen.fillRect(242, 72, 226, 171, C_CARD_BG);
-        screen.setCursor(250, 100);
-        screen.setTextColor(C_TEXT_GRAY, C_CARD_BG);
-        screen.print("Telemetry paused.");
-        return;
-    }
-
-    float tempTopF = (k.telemetry.sensorValidityMask & 0x01) ? celsiusToFahrenheit(k.telemetry.currentTempC[0]) : 0.0F;
-    float tempBotF = (k.telemetry.sensorValidityMask & 0x02) ? celsiusToFahrenheit(k.telemetry.currentTempC[1]) : 0.0F;
-    float targetF = celsiusToFahrenheit(k.telemetry.targetTempC);
-
-    // --- Left Card: Surgical Text Overwriting (Zero-Flicker) ---
-    // Primary Temperature Value
-    screen.setCursor(20, 78);
-    screen.setTextColor(C_TEXT_WHITE, C_CARD_BG);
-    screen.setTextSize(4);
-    screen.printf("%5.1f", tempTopF);
-
-    screen.setTextSize(1);
-
-    // State Value
-    screen.setCursor(85, 122);
-    screen.setTextColor(kilnStateToColor(k.telemetry.kilnState), C_CARD_BG);
-    screen.printf("%-18s", kilnStateToString(k.telemetry.kilnState));
-
-    // Setpoint Value
-    screen.setCursor(85, 142);
-    screen.setTextColor(C_YELLOW, C_CARD_BG);
-    if (k.telemetry.kilnState == KilnState::Manual) {
-        screen.print("Manual (No Target)  ");
+        card.setTextSize(2);
+        card.setCursor(10, 58);
+        card.setTextColor(C_RED_BTN, C_CARD_BG);
+        card.print("KILN OFFLINE");
+        card.setTextSize(1);
+        card.setCursor(10, 88);
+        card.setTextColor(C_TEXT_GRAY, C_CARD_BG);
+        card.print("Waiting for ESP-NOW link...");
     } else {
-        screen.printf("%.0f deg F             ", targetF);
+        // Size-4 digits occupy y 40..67: 12 px below the title line, 13 px above "State:"
+        printTemperature(card, 10, 40, 4, tempTopF, C_TEXT_WHITE, C_CARD_BG);
+
+        card.setTextSize(1);
+        const struct { int16_t y; uint16_t color; const char* label; } labels[] = {
+            {80, C_TEXT_WHITE, "State:"}, {100, C_TEXT_WHITE, "Setpoint:"}, {120, C_TEXT_WHITE, "Heater:"},
+            {140, C_TEXT_WHITE, "Sensors:"}, {160, C_TEXT_GRAY, "Gradient:"}, {180, C_TEXT_MUTED, "Uptime:"},
+        };
+        for (const auto& label : labels) {
+            card.setCursor(10, label.y);
+            card.setTextColor(label.color, C_CARD_BG);
+            card.print(label.label);
+        }
+
+        card.setCursor(75, 80);
+        card.setTextColor(kilnStateToColor(k.telemetry.kilnState), C_CARD_BG);
+        card.print(kilnStateToString(k.telemetry.kilnState));
+
+        card.setCursor(75, 100);
+        card.setTextColor(C_YELLOW, C_CARD_BG);
+        if (k.telemetry.kilnState == KilnState::Manual) {
+            card.print("Manual (No Target)");
+        } else {
+            card.printf("%.0f deg F", targetF);
+        }
+
+        card.setCursor(75, 120);
+        card.setTextColor(k.telemetry.ssrDutyPercent > 0 ? C_ORANGE : C_TEXT_GRAY, C_CARD_BG);
+        card.printf("%3u%% Duty (SSR %s)", k.telemetry.ssrDutyPercent, k.telemetry.ssrDutyPercent > 0 ? "ON" : "OFF");
+
+        card.setCursor(75, 140);
+        card.setTextColor(C_CYAN, C_CARD_BG);
+        card.printf("T:%.1f B:%.1f F", tempTopF, tempBotF);
+
+        card.setCursor(75, 160);
+        card.setTextColor(C_GREEN, C_CARD_BG);
+        card.printf("%.1f F (Optimal)", fabs(tempTopF - tempBotF));
+
+        card.setCursor(75, 180);
+        card.setTextColor(C_TEXT_MUTED, C_CARD_BG);
+        card.printf("%lu s (Ch %u)", static_cast<unsigned long>(k.telemetry.uptimeSeconds), k.channel);
     }
+    screen.pushCanvas(10, 42, card, 220, 203);
 
-    // Heater Duty Value
-    screen.setCursor(85, 162);
-    screen.setTextColor(k.telemetry.ssrDutyPercent > 0 ? C_ORANGE : C_TEXT_GRAY, C_CARD_BG);
-    screen.printf("%3u%% Duty (SSR %-3s) ", k.telemetry.ssrDutyPercent, k.telemetry.ssrDutyPercent > 0 ? "ON" : "OFF");
+    // --- Right card: schedule progress (screen x 240..470, y 42..245) ---
+    card.fillScreen(C_CARD_BG);
+    card.drawRect(0, 0, 230, 203, C_CARD_BORDER);
+    card.setTextSize(2);
+    card.setCursor(10, 8);
+    card.setTextColor(C_CYAN, C_CARD_BG);
+    card.print("SCHEDULE PROGRESS");
+    card.drawFastHLine(10, 28, 210, C_CARD_BORDER);
 
-    // Sensors Value
-    screen.setCursor(85, 182);
-    screen.setTextColor(C_CYAN, C_CARD_BG);
-    screen.printf("T:%.1f B:%.1f F   ", tempTopF, tempBotF);
-
-    // Gradient Value
-    screen.setCursor(85, 202);
-    screen.setTextColor(C_GREEN, C_CARD_BG);
-    screen.printf("%.1f F (Optimal)   ", fabs(tempTopF - tempBotF));
-
-    // Uptime Value
-    screen.setCursor(85, 222);
-    screen.setTextColor(C_TEXT_MUTED, C_CARD_BG);
-    screen.printf("%lu s (Ch %u)       ", static_cast<unsigned long>(k.telemetry.uptimeSeconds), k.channel);
-
-    // --- Right Card: Surgical Text Overwriting (Zero-Flicker) ---
-    // Profile Name Value
-    screen.setCursor(308, 76);
-    screen.setTextColor(C_TEXT_WHITE, C_CARD_BG);
-    screen.setTextSize(2);
-    screen.printf("%-12.31s", k.telemetry.activeProfileName[0] ? k.telemetry.activeProfileName : "Standby");
-
-    screen.setTextSize(1);
-
-    // Step Info Value
-    screen.setCursor(250, 104);
-    screen.setTextColor(C_YELLOW, C_CARD_BG);
-    if (k.telemetry.totalSegments > 0) {
-        screen.printf("Step %u/%u: %-22.23s", k.telemetry.activeSegmentIndex + 1, k.telemetry.totalSegments,
-            k.telemetry.activeSegmentName[0] ? k.telemetry.activeSegmentName : "Running");
+    if (!k.active) {
+        card.setTextSize(1);
+        card.setCursor(10, 58);
+        card.setTextColor(C_TEXT_GRAY, C_CARD_BG);
+        card.print("Telemetry paused.");
     } else {
-        screen.print("Step: N/A (Manual / Idle)         ");
+        card.setTextSize(1);
+        const struct { int16_t y; uint16_t color; const char* label; } labels[] = {
+            {36, C_TEXT_GRAY, "Profile:"}, {82, C_TEXT_WHITE, "Total Duration:"}, {100, C_TEXT_WHITE, "Elapsed Time:"},
+            {120, C_TEXT_WHITE, "Progress:"}, {168, C_TEXT_MUTED, "Step Elapsed:"},
+        };
+        for (const auto& label : labels) {
+            card.setCursor(10, label.y);
+            card.setTextColor(label.color, C_CARD_BG);
+            card.print(label.label);
+        }
+
+        card.setTextSize(2);
+        card.setCursor(68, 34);
+        card.setTextColor(C_TEXT_WHITE, C_CARD_BG);
+        card.printf("%.13s", k.telemetry.activeProfileName[0] ? k.telemetry.activeProfileName : "Standby");
+        card.setTextSize(1);
+
+        card.setCursor(10, 62);
+        card.setTextColor(C_YELLOW, C_CARD_BG);
+        if (k.telemetry.totalSegments > 0) {
+            card.printf("Step %u/%u: %.23s", k.telemetry.activeSegmentIndex + 1, k.telemetry.totalSegments,
+                k.telemetry.activeSegmentName[0] ? k.telemetry.activeSegmentName : "Running");
+        } else {
+            card.print("Step: N/A (Manual / Idle)");
+        }
+
+        char totalDurStr[24] = "00h 00m 00s";
+        char elapsedStr[24] = "00h 00m 00s";
+        char stepElapsedStr[24] = "00h 00m 00s";
+        formatDuration(k.telemetry.totalDurationSec, totalDurStr, sizeof(totalDurStr));
+        formatDuration(k.telemetry.totalElapsedSec, elapsedStr, sizeof(elapsedStr));
+        formatDuration(k.telemetry.segmentElapsedSec, stepElapsedStr, sizeof(stepElapsedStr));
+
+        card.setCursor(108, 82);
+        card.setTextColor(C_TEXT_GRAY, C_CARD_BG);
+        card.print(totalDurStr);
+        card.setCursor(108, 100);
+        card.setTextColor(C_CYAN, C_CARD_BG);
+        card.print(elapsedStr);
+
+        uint8_t percentComplete = 0;
+        if (k.telemetry.totalDurationSec > 0 && k.telemetry.totalElapsedSec > 0) {
+            percentComplete = static_cast<uint8_t>((static_cast<uint64_t>(k.telemetry.totalElapsedSec) * 100) / k.telemetry.totalDurationSec);
+            if (percentComplete > 100) percentComplete = 100;
+        }
+        card.setCursor(108, 120);
+        card.setTextColor(C_GREEN, C_CARD_BG);
+        card.printf("%3u%% Complete", percentComplete);
+
+        // Progress bar
+        card.drawRect(10, 138, 205, 18, C_CARD_BORDER);
+        card.fillRect(12, 140, 201, 14, 0x0000);
+        const int fillW = (percentComplete * 201) / 100;
+        if (fillW > 0) {
+            card.fillRect(12, 140, fillW, 14, C_GREEN);
+        }
+
+        card.setCursor(108, 168);
+        card.setTextColor(C_TEXT_MUTED, C_CARD_BG);
+        card.print(stepElapsedStr);
     }
-
-    // Durations
-    char totalDurStr[24] = "00h 00m 00s";
-    char elapsedStr[24] = "00h 00m 00s";
-    formatDuration(k.telemetry.totalDurationSec, totalDurStr, sizeof(totalDurStr));
-    formatDuration(k.telemetry.totalElapsedSec, elapsedStr, sizeof(elapsedStr));
-
-    screen.setCursor(348, 124);
-    screen.setTextColor(C_TEXT_GRAY, C_CARD_BG);
-    screen.print(totalDurStr);
-
-    screen.setCursor(348, 142);
-    screen.setTextColor(C_CYAN, C_CARD_BG);
-    screen.print(elapsedStr);
-
-    // Percentage Calculation & Bar Update
-    uint8_t percentComplete = 0;
-    if (k.telemetry.totalDurationSec > 0 && k.telemetry.totalElapsedSec > 0) {
-        percentComplete = static_cast<uint8_t>((static_cast<uint64_t>(k.telemetry.totalElapsedSec) * 100) / k.telemetry.totalDurationSec);
-        if (percentComplete > 100) percentComplete = 100;
-    }
-
-    screen.setCursor(348, 162);
-    screen.setTextColor(C_GREEN, C_CARD_BG);
-    screen.printf("%3u%% Complete", percentComplete);
-
-    // Progress Bar Fill (only redraws progress pixels)
-    int fillW = (percentComplete * 201) / 100;
-    if (fillW > 0) {
-        screen.fillRect(252, 182, fillW, 14, C_GREEN);
-    }
-    if (fillW < 201) {
-        screen.fillRect(252 + fillW, 182, 201 - fillW, 14, 0x0000);
-    }
-
-    // Step Elapsed Value
-    char stepElapsedStr[24];
-    formatDuration(k.telemetry.segmentElapsedSec, stepElapsedStr, sizeof(stepElapsedStr));
-    screen.setCursor(348, 210);
-    screen.setTextColor(C_TEXT_MUTED, C_CARD_BG);
-    screen.print(stepElapsedStr);
+    screen.pushCanvas(240, 42, card, 230, 203);
 }
 
 // -------------------------------------------------------------
@@ -953,6 +1059,8 @@ void loop() {
             sendDiscoveryPing();
         }
     }
+
+    serviceKilnLinks(now);
 
     // Handle View Redraw on state transition
     if (viewNeedsRedraw) {
