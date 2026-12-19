@@ -2,9 +2,16 @@
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+#include <esp_sleep.h>
+#include <driver/gpio.h>
 #include "DFRobot_GDL.h"
 #include "DFRobot_Touch.h"
 #include "EspNowProtocol.h"
+#include "RemoteFirmwareReceiver.h"
+#include "RemoteVersion.h"
+
+// Wireless firmware updates from the paired kiln (see RemoteFirmwareReceiver).
+RemoteFirmwareReceiver firmwareReceiver;
 
 // Hardware Pin Definitions for FireBeetle 2 ESP32-E (DFR0654 + DFR1092 GDI cable)
 #define TFT_DC    D2    // GPIO 25
@@ -23,6 +30,13 @@ DFRobot_Touch_GT911_IPS touch(0X5D, TOUCH_RST, TOUCH_INT);
 class PanelScreen : public DFRobot_ST7365P_320x480_HW_SPI {
 public:
     using DFRobot_ST7365P_320x480_HW_SPI::DFRobot_ST7365P_320x480_HW_SPI;
+
+    // Panel sleep (ST7365P SLPIN/SLPOUT): the controller stops scanning the glass and draws
+    // microamps. The panel needs 120 ms after SLPOUT before it takes commands again.
+    void panelSleep(bool sleep) {
+        sendCommand(sleep ? 0x10 : 0x11);
+        delay(120);
+    }
 
     // Sends the top-left w x h region of the canvas to the panel at (x, y).
     void pushCanvas(int16_t x, int16_t y, GFXcanvas16& canvas, uint16_t w, uint16_t h) {
@@ -321,6 +335,9 @@ void onDataRecv(const uint8_t* senderMac, const uint8_t* data, int dataLen) {
     if (sizeof(EspNowPacketHeader) + payloadLen > static_cast<size_t>(dataLen)) {
         return; // Truncated frame
     }
+    if (firmwareReceiver.takeFromCallback(senderMac, data, dataLen)) {
+        return; // firmware update message: handled on the loop task
+    }
 
     bool isNew = false;
     size_t slot = kMaxKilns;
@@ -428,7 +445,10 @@ void serviceKilnLinks(uint32_t now) {
         if (pairDue) {
             sendPairRequest(mac);
         } else if (paired && heartbeatDue) {
-            sendRemotePacket(mac, EspNowMessageType::HeartbeatAck, nullptr, 0);
+            // The heartbeat carries our firmware version and update state for the kiln's firmware page.
+            EspNowRemoteStatusPayload status;
+            firmwareReceiver.fillStatus(status, now);
+            sendRemotePacket(mac, EspNowMessageType::HeartbeatAck, &status, sizeof(status));
         }
     }
 }
@@ -1133,6 +1153,7 @@ void setup() {
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
     esp_wifi_set_channel(currentChannel, WIFI_SECOND_CHAN_NONE);
+    firmwareReceiver.begin(sendRemotePacket);
     Serial.print("Remote Wi-Fi MAC: ");
     Serial.println(WiFi.macAddress());
 
@@ -1150,8 +1171,150 @@ void setup() {
     drawGridStaticFrame();
 }
 
+// Shown instead of the normal UI while firmware is received from the kiln and installed.
+void drawUpdateScreen() {
+    GFXcanvas16& c = uiCanvas();
+    if (c.getBuffer() == nullptr) {
+        return;
+    }
+    const bool installed = firmwareReceiver.installing();
+    const uint8_t percent = installed ? 100 : firmwareReceiver.progressPercent();
+    c.setTextWrap(false);
+    c.fillScreen(C_CARD_BG);
+    c.drawRect(0, 0, 230, 203, C_CARD_BORDER);
+    c.setTextSize(2);
+    c.setCursor(10, 10);
+    c.setTextColor(C_ORANGE, C_CARD_BG);
+    c.print("UPDATING REMOTE");
+    c.drawFastHLine(10, 30, 210, C_CARD_BORDER);
+    c.setTextSize(1);
+    c.setCursor(10, 42);
+    c.setTextColor(C_TEXT_WHITE, C_CARD_BG);
+    c.printf("Firmware %.24s", firmwareReceiver.offeredVersion());
+    c.setTextSize(3); // y 58..82
+    c.setCursor(10, 58);
+    c.setTextColor(installed ? C_GREEN : C_TEXT_WHITE, C_CARD_BG);
+    c.printf("%u%%", percent);
+    c.drawRect(10, 96, 210, 18, C_CARD_BORDER);
+    c.fillRect(12, 98, (percent * 206) / 100, 14, installed ? C_GREEN : C_ORANGE);
+    c.setTextSize(1);
+    c.setCursor(10, 128);
+    c.setTextColor(C_TEXT_GRAY, C_CARD_BG);
+    c.print(installed ? "Installed. Restarting..." : "Receiving from the kiln...");
+    c.setCursor(10, 160);
+    c.setTextColor(C_TEXT_MUTED, C_CARD_BG);
+    c.print("Keep the remote switched on");
+    c.setCursor(10, 174);
+    c.print("and near the kiln.");
+    screen.pushCanvas(125, 58, c, 230, 203);
+}
+
+// --- Sleep: after kSleepAfterMs without a touch the screen goes off and the ESP32 light-sleeps
+// with the radio off (about 1 mA plus the touch controller, against ~200 mA awake). A touch wakes
+// it: GPIO16 (touch INT) cannot wake deep sleep, so this is light sleep, which keeps RAM: the view,
+// pairing and channel are still there on waking. The kiln keeps running meanwhile and only reports
+// the remote's link as down (status only). The E-stop works only while awake.
+#ifndef REMOTE_SLEEP_AFTER_MS
+#define REMOTE_SLEEP_AFTER_MS (2UL * 60UL * 1000UL) // a test build can shorten it
+#endif
+constexpr uint32_t kSleepAfterMs = REMOTE_SLEEP_AFTER_MS;
+constexpr uint32_t kSleepTouchPollMs = 400; // also checks the touch panel this often while asleep
+uint32_t lastActivityMs = 0;
+bool backlightPending = false;
+
+bool touchedWithin(uint32_t ms) {
+    const uint32_t start = millis();
+    do {
+        if (readTouch().pressed) {
+            return true;
+        }
+        delay(10);
+    } while (millis() - start < ms);
+    return false;
+}
+
+void sleepUntilTouched() {
+    Serial.printf("[SLEEP] No touch for %lu s; screen off until touched.\n", static_cast<unsigned long>(kSleepAfterMs / 1000));
+    Serial.flush();
+    digitalWrite(TFT_BL, LOW);
+    screen.panelSleep(true);
+    esp_wifi_stop();
+
+    const gpio_num_t intPin = static_cast<gpio_num_t>(TOUCH_INT);
+    uint32_t sleeps = 0;
+    for (;;) {
+        // The touch controller's INT line changes level when it reports a touch; wake on the
+        // level it is not at now. The timer is a fallback that polls the panel over I2C.
+        gpio_wakeup_enable(intPin, digitalRead(TOUCH_INT) ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
+        esp_sleep_enable_gpio_wakeup();
+        esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(kSleepTouchPollMs) * 1000ULL);
+        esp_light_sleep_start();
+        gpio_wakeup_disable(intPin);
+        ++sleeps;
+        const bool byTouchLine = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO;
+        if (touchedWithin(byTouchLine ? 100 : 0)) {
+            break;
+        }
+    }
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+
+    esp_wifi_start();
+    esp_wifi_set_channel(currentChannel, WIFI_SECOND_CHAN_NONE);
+    screen.panelSleep(false);
+    const uint32_t now = millis();
+    // Kilns were not heard while asleep: give them time to be heard again before they count as gone
+    // (and the remote starts searching other channels).
+    portENTER_CRITICAL(&kilnsMux);
+    for (size_t i = 0; i < kMaxKilns; ++i) {
+        if (kilns[i].active) kilns[i].lastSeenMs = now;
+    }
+    portEXIT_CRITICAL(&kilnsMux);
+    lastTouchPressed = true;  // the waking touch is not a button press: wait for release
+    lastActivityMs = now;
+    viewNeedsRedraw = true;   // redraw everything, then turn the backlight on
+    backlightPending = true;
+    Serial.printf("[SLEEP] Woken by touch after %lu checks.\n", static_cast<unsigned long>(sleeps));
+}
+
 void loop() {
     const uint32_t now = millis();
+
+    // Firmware update from the paired kiln: only that kiln may send one, and the trial of a newly
+    // installed firmware passes once it is hearing that kiln.
+    uint8_t pairedKilnMac[6];
+    bool havePairedKiln = false;
+    bool pairedKilnHealthy = false;
+    portENTER_CRITICAL(&kilnsMux);
+    for (size_t i = 0; i < kMaxKilns; ++i) {
+        if (kilns[i].active && kilns[i].paired) {
+            memcpy(pairedKilnMac, kilns[i].mac, 6);
+            havePairedKiln = true;
+            pairedKilnHealthy = static_cast<int32_t>(now - kilns[i].lastSeenMs) < 5000;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&kilnsMux);
+    firmwareReceiver.update(now, havePairedKiln ? pairedKilnMac : nullptr, pairedKilnHealthy);
+
+    static bool showingUpdate = false;
+    static uint32_t lastUpdateDrawMs = 0;
+    if (firmwareReceiver.receiving() || firmwareReceiver.installing()) {
+        if (!showingUpdate) {
+            showingUpdate = true;
+            screen.fillScreen(C_BG);
+            lastUpdateDrawMs = 0;
+        }
+        if (lastUpdateDrawMs == 0 || now - lastUpdateDrawMs >= 500) {
+            lastUpdateDrawMs = now;
+            drawUpdateScreen();
+        }
+        serviceKilnLinks(now); // keep the heartbeat going; touches are ignored until it finishes
+        return;
+    }
+    if (showingUpdate) {
+        showingUpdate = false;
+        viewNeedsRedraw = true; // transfer abandoned: back to the normal screen
+    }
 
     // Check Touch Input
     TouchPoint pt = readTouch();
@@ -1160,8 +1323,14 @@ void loop() {
             handleTouchEvents(pt);
         }
         lastTouchPressed = true;
+        lastActivityMs = now;
     } else {
         lastTouchPressed = false;
+    }
+
+    if (now - lastActivityMs >= kSleepAfterMs && !firmwareReceiver.trialPending()) {
+        sleepUntilTouched();
+        return;
     }
 
     // Auto-Discovery: Channel hop if no kiln is active yet
@@ -1208,6 +1377,10 @@ void loop() {
             drawDetailStaticFrame();
             updateDetailTelemetry(true);
         }
+    }
+    if (backlightPending) {
+        backlightPending = false;
+        digitalWrite(TFT_BL, HIGH);
     }
 
     // Periodic Telemetry Update (every 250ms) - only updates changed fields/cards
