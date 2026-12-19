@@ -3,6 +3,7 @@
 This file is the source of truth for workspace instructions. Keep the root `AGENTS.md` file synchronized with these instructions when either file changes.
 
 - Do not prompt for git actions such as commit, push, branch creation, reset, or checkout. Wait for the user to explicitly request them.
+- Develop each new feature on its own feature branch created from `main`; avoid committing directly to `main`. This is a standing request: create the branch when work on a new feature starts. Commits, pushes, merges, and pull requests still wait for the user to ask.
 
 - Target board: `dfrobot_firebeetle2_esp32e`
 - Framework: Arduino on PlatformIO
