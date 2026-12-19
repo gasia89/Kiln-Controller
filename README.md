@@ -45,7 +45,11 @@ pio run -t upload --upload-port COM8
 
 Both boards appear as the same COM port; check the boot message (`KilnManager starting up...` or `Kiln Remote Hub`) before uploading.
 
-On first boot, connect to the secured setup access point, open its IP address, scan for nearby networks, select an SSID, and enter its Wi-Fi password. The device stores the credentials in ESP32 NVS and then reconnects in station mode. A failed station connection falls back to the setup access point.
+On first boot, connect to the secured setup access point, open its IP address, scan for nearby networks, select an SSID, and enter its Wi-Fi password. The device stores the credentials in ESP32 NVS and then reconnects in station mode. A failed station connection falls back to the setup access point, which then serves the full Web UI and retries the saved Wi-Fi every 2 minutes.
+
+To run without Wi-Fi, choose **Use without Wi-Fi** on the setup page instead. The kiln keeps its own network (`KilnManager-<device-id>`) and serves the full Web UI on it; the remote works either way. Wi-Fi can be added later from Settings → Wi-Fi.
+
+The kiln has no battery-backed clock. With Wi-Fi it uses internet time. Without it, the phone or laptop that opens the Web UI sets the clock automatically (and the time zone, if none is set yet), so after a power cut just open the page. The setup page pre-fills the date, time and time zone from the device; Settings shows the clock and changes the time zone.
 
 The firmware and web API use Fahrenheit as the single temperature unit. The UI converts values to Celsius locally when selected. The web API is intentionally small:
 

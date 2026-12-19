@@ -1,3 +1,4 @@
+#include "KilnClock.h"
 #include "FiringLogger.h"
 #include "SdTiming.h"
 
@@ -147,6 +148,10 @@ bool FiringLogger::openNewFile(uint32_t nowMs) {
     file.print("# KilnManager firing log v1\n");
     file.print("# started_utc=");
     file.print(started.length() > 0 ? started : String("unknown (clock not set)"));
+    file.print("\n# clock=");
+    file.print(KilnClock::sourceName()); // network, device (a browser's time) or none
+    file.print("\n# timezone=");
+    file.print(KilnClock::zoneName().isEmpty() ? KilnClock::posixZone() : KilnClock::zoneName());
     file.print("\n# mode=");
     file.print(modeName(kiln_.mode()));
     if (kiln_.mode() == KilnController::Mode::Profile) {
