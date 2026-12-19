@@ -193,6 +193,8 @@ void EspNowKilnService::unpair() {
     }
     memset(pairedRemoteMac_, 0, sizeof(pairedRemoteMac_));
     isPaired_ = false;
+    remoteStatusKnown_ = false;
+    remoteHeartbeatSeen_ = false;
     lastRemoteContactMs_ = 0;
     savePairing();
     debugLog.println("EspNowKilnService: Remote unpaired.");
@@ -271,7 +273,16 @@ void EspNowKilnService::handleReceivedPacket(const RxPacket& packet) {
             break;
 
         case EspNowMessageType::HeartbeatAck:
-            handleHeartbeat(senderMac);
+            handleHeartbeat(senderMac, payloadPtr, payloadLen);
+            break;
+
+        case EspNowMessageType::RemoteFwOfferReply:
+        case EspNowMessageType::RemoteFwChunkAck:
+        case EspNowMessageType::RemoteFwResult:
+            if (isPairedRemote(senderMac) && remoteFirmwareReplies_ != nullptr) {
+                lastRemoteContactMs_ = millis();
+                remoteFirmwareReplies_->onRemoteFirmwareReply(header->msgType, payloadPtr, payloadLen);
+            }
             break;
 
         case EspNowMessageType::CommandAction:
@@ -335,10 +346,29 @@ void EspNowKilnService::handlePairRequest(const uint8_t* senderMac, const EspNow
     sendPacket(senderMac, EspNowMessageType::PairResponse, &resp, sizeof(resp));
 }
 
-void EspNowKilnService::handleHeartbeat(const uint8_t* senderMac) {
-    if (isPairedRemote(senderMac)) {
-        lastRemoteContactMs_ = millis();
+void EspNowKilnService::handleHeartbeat(const uint8_t* senderMac, const uint8_t* payload, uint16_t length) {
+    if (!isPairedRemote(senderMac)) {
+        return;
     }
+    lastRemoteContactMs_ = millis();
+    remoteHeartbeatSeen_ = true;
+    if (length >= sizeof(EspNowRemoteStatusPayload)) {
+        memcpy(&remoteStatus_, payload, sizeof(remoteStatus_));
+        remoteStatus_.firmwareVersion[sizeof(remoteStatus_.firmwareVersion) - 1] = '\0';
+        remoteStatus_.lastUpdateFrom[sizeof(remoteStatus_.lastUpdateFrom) - 1] = '\0';
+        remoteStatus_.lastUpdateTo[sizeof(remoteStatus_.lastUpdateTo) - 1] = '\0';
+        remoteStatusKnown_ = true;
+    } else {
+        remoteStatusKnown_ = false; // a remote from before wireless updates
+    }
+}
+
+bool EspNowKilnService::sendToPairedRemote(EspNowMessageType type, const void* payload, uint16_t length) {
+    if (!isPaired_) {
+        return false;
+    }
+    sendPacket(pairedRemoteMac_, type, payload, length);
+    return true;
 }
 
 void EspNowKilnService::handleCommandAction(const uint8_t* senderMac, const EspNowCommandPayload& cmd) {

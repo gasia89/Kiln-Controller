@@ -247,6 +247,41 @@ String DebugLog::text() const {
     return buffer_;
 }
 
+String DebugLog::listSdLogFiles() const {
+    String json = "[";
+    if (sdEnabled_ && fs_ != nullptr) {
+        File dir = fs_->open(logDir_);
+        File entry = dir ? dir.openNextFile() : File();
+        bool first = true;
+        while (entry) {
+            if (!entry.isDirectory() && extractIndexFromFilename(entry.name()) > 0) {
+                if (!first) json += ",";
+                first = false;
+                json += "{\"name\":\"";
+                json += entry.name();
+                json += "\",\"size\":" + String(static_cast<unsigned long>(entry.size())) + "}";
+            }
+            entry.close();
+            entry = dir.openNextFile();
+        }
+        if (dir) dir.close();
+    }
+    return json + "]";
+}
+
+File DebugLog::openSdLogFile(const String& name) const {
+    // Only plain hourly log names: no paths, so nothing outside the log directory can be read.
+    if (!sdEnabled_ || fs_ == nullptr || name.length() < 13 || name.length() > 18 || !name.startsWith("log_") || !name.endsWith(".txt")) {
+        return File();
+    }
+    for (int i = 4; i < static_cast<int>(name.length()) - 4; ++i) {
+        if (!isDigit(name[i])) {
+            return File();
+        }
+    }
+    return fs_->open(logDir_ + "/" + name, FILE_READ);
+}
+
 String DebugLog::readSdLog(size_t maxBytes) const {
     if (!sdEnabled_ || fs_ == nullptr) {
         return buffer_;

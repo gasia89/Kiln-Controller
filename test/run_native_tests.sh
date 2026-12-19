@@ -16,7 +16,7 @@ if [ -z "$UNITY" ]; then
 fi
 
 # Hardware-independent sources (no Arduino.h). Keep in sync with build_src_filter in [env:native].
-SOURCES="SafetyMonitor.cpp PidController.cpp HeatingProfile.cpp HeatingProfileExecutor.cpp FiringLogSession.cpp"
+SOURCES="SafetyMonitor.cpp PidController.cpp HeatingProfile.cpp HeatingProfileExecutor.cpp FiringLogSession.cpp FirmwareUpdatePolicy.cpp"
 
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT

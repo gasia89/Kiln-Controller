@@ -45,6 +45,7 @@ The firmware and web API use Fahrenheit as the single temperature unit. The UI c
 - `POST /api/stop`
 - `POST /api/faults/clear` (operator reset of latched safety faults; returns 409 with a reason if the kiln is still too hot or a thermocouple is not reading)
 - `GET /api/firings` and `GET /api/firing?name=firing_NNNNN.csv` (per-firing CSV logs stored in `/firings` on the SD card; also under Settings → Firing logs)
+- `GET /firmware` (firmware update page, also linked from Settings → Firmware), `GET /api/firmware/status`, `POST /api/admin/password`, `POST /api/firmware`, `GET /api/remote-firmware/status`, `POST /api/remote-firmware`, `POST /api/remote-firmware/send`, `POST /api/remote-firmware/cancel` (see "Firmware updates" below)
 - `GET /api/profiles`
 - `GET /api/profile?id=<id>`
 - `POST /api/profiles` with profile form fields and segment fields
@@ -69,3 +70,21 @@ Host unit tests live in `test/`: safety monitor, PID and profile executor, firin
 ```powershell
 wsl sh test/run_native_tests.sh
 ```
+
+## Firmware updates
+
+The controller can install new firmware from its web page (`/firmware`, or Settings → Firmware):
+
+1. The first visit asks for an admin password (8–64 characters). After that the browser asks for it; any user name works. If it is lost, connect over USB serial (115200 baud) and send `reset-admin-password`.
+2. Choose a controller `firmware.bin` (from `.pio/build/firebeetle2/` or a release) and press Install. The kiln must be idle, with no output, and below 150 F.
+3. The controller restarts into the new firmware and keeps it once it has been on Wi-Fi for a minute. If it crashes, is reset, or cannot reach Wi-Fi within 5 minutes, it goes back to the previous firmware, and the page says what happened.
+
+Bump `KILN_FIRMWARE_VERSION` in `include/FirmwareVersion.h` for each release. Test images can override it: `PLATFORMIO_BUILD_FLAGS='-DKILN_FIRMWARE_VERSION=\"0.5.1-test\"' pio run -e firebeetle2`.
+
+### Updating the remote
+
+The same page updates the paired remote (needs the SD card and the admin password). Choose a remote `firmware.bin` (from `../KilnRemote/.pio/build/firebeetle2_remote/`) and press "Install on remote": the controller stores it on the SD card as `/firmware/remote.bin` and sends it to the remote over ESP-NOW (the remote shows a progress screen). The remote restarts into it and keeps it once it has been talking to the kiln for 30 s; if it crashes, is reset, or cannot reach the kiln within 3 minutes, it returns to its previous firmware and the page says why. With no file chosen, the button resends the stored version. The kiln must be idle and cool, as for controller updates.
+
+Bump `REMOTE_FIRMWARE_VERSION` in `../KilnRemote/src/RemoteVersion.h` for each remote release. Remotes flashed before 2026-12-19 cannot be updated wirelessly; they need one USB upload (which also moves them to `min_spiffs.csv`; the pairing is kept).
+
+Boards flashed before 2026-12-19 need one USB upload to get the new partition table (`min_spiffs.csv`); Wi-Fi settings and the remote pairing are kept.

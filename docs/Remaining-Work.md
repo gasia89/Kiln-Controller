@@ -1,6 +1,6 @@
 # KilnManager Remaining Work
 
-Compiled 2026-12-13 from `Kiln-Controller-Spec-V1.md`, `Kiln-Remote-Spec-V1.md`, the uncommitted working tree, and the sibling `../KilnRemote` project.
+Compiled 2026-12-13 (updated 2026-12-19) from `Kiln-Controller-Spec-V1.md`, `Kiln-Remote-Spec-V1.md`, the uncommitted working tree, and the sibling `../KilnRemote` project.
 
 ## Status Summary
 
@@ -11,26 +11,27 @@ Compiled 2026-12-13 from `Kiln-Controller-Spec-V1.md`, `Kiln-Remote-Spec-V1.md`,
 - Wi-Fi provisioning: secured setup AP, async scan, NVS credentials, station mode, recovery AP fallback, mDNS; validated on bare board.
 - Heating profiles: model, executor (start/pause/resume/stop), SD card repository with atomic writes and default seeding, import/export.
 - SD card logging with retention, debug console, 3-tab Web UI.
+- Safety monitor with latched faults, PID control, profile holds, ESP-NOW remote (pairing, buttons, manual power, channel following), and per-firing CSV logs (fd9d0b0, 2026-12-18).
 
-### In flight (uncommitted)
+### Done, not yet committed (2026-12-19)
 
-1. **Paired phase-SSR refactor.** `KilnController` now holds one `manualEnabled_`/`manualPower_` applied to GPIO 25 and 26. Web UI, README, spec, and agent instructions are updated. The code looks complete; it hasn't been committed or bench-verified.
-2. **ESP-NOW Phase 1 (controller side).** `EspNowProtocol.h` and `EspNowKilnService` were added and wired into `main.cpp`. Discovery pong, pairing, 1 Hz telemetry, commands, and E-stop are handled. Profile transfer, ClearFaults, and the single-master lock are not.
-3. **Kiln Remote (`../KilnRemote`).** A single 988-line `main.cpp` using DFRobot_GDL (not LVGL), and was not under git (put under git 2026-12-18). It has a fleet grid, a focus view, start/pause/resume/stop, manual power, broadcast E-stop, and channel hopping. The decision log says it was brought up on hardware.
+- Over-the-air updates step 1 (controller updates itself, admin password, trial and rollback, progress page) and step 2 (controller updates the paired remote over ESP-NOW), both verified on hardware.
+- `UploadGuard`: firmware uploads no longer trip the loop watchdog; SD debug logs readable at `/api/debug/log?files=1` and `?file=`.
+- Remote: sleep after 2 minutes without a touch, verified on hardware.
 
 ## Remaining Work
 
 ### A. Finish and land the in-flight work
 
-- [ ] Put `../KilnRemote` under version control (its own repository, or a folder/env in this one, as spec §5.1 suggests).
-- [ ] Commit the paired-SSR refactor separately from the ESP-NOW work.
+- [x] `../KilnRemote` is under git (its own local repository since 2026-12-18, no GitHub remote yet). Whether it moves into this repository is still open.
+- [x] ~~Commit the paired-SSR refactor separately from the ESP-NOW work.~~ Already in the history (it is in the initial controller commit).
 - [ ] Verify with a low-voltage indicator that GPIO 25 and 26 always switch together, including at boot.
 - [x] Mark stale decision-log rows (2026-09-09 independent channels, 2026-09-13 single SSR) as superseded.
 - [x] Move the Phase 3–5 roadmap bullets out of the decision-log table in `Kiln-Remote-Spec-V1.md`.
 
 ### B. ESP-NOW correctness and safety bugs (controller + remote)
 
-Fixed 2026-12-13. Verified on hardware 2026-12-18: both boards flashed; the remote paired with the controller (controller reports `espNowPaired` with the remote's MAC, `espNowLinkActive` true from 1 Hz keepalives). Buttons tested on hardware 2026-12-18: START, PAUSE/RESUME, STOP and MANUAL reach the controller. Link drops found and fixed (remote settling on a neighbouring channel; controller modem sleep). The remote gained a manual-power panel (-10/-1/+1/+10) and state-aware PAUSE/RESUME and MANUAL/MAN OFF labels. Retested after the fixes: manual power (step keys, MAN OFF), manual power continuing while the remote was unplugged, and E-STOP all worked. Still to exercise: PAUSE/RESUME on the new firmware and the master lock against a second remote.
+Fixed 2026-12-13. Verified on hardware 2026-12-18: both boards flashed; the remote paired with the controller (controller reports `espNowPaired` with the remote's MAC, `espNowLinkActive` true from 1 Hz keepalives). Buttons tested on hardware 2026-12-18: START, PAUSE/RESUME, STOP and MANUAL reach the controller. Link drops found and fixed (remote settling on a neighbouring channel; controller modem sleep). The remote gained a manual-power panel (-10/-1/+1/+10) and state-aware PAUSE/RESUME and MANUAL/MAN OFF labels. Retested after the fixes: manual power (step keys, MAN OFF), manual power continuing while the remote was unplugged, and E-STOP all worked. See the open items below.
 
 
 - [x] Remote sends `PairRequest` to each discovered kiln; the controller persists the master remote in NVS.
@@ -47,12 +48,13 @@ Fixed 2026-12-13. Verified on hardware 2026-12-18: both boards flashed; the remo
 
 Still open:
 
-- [ ] Hardware test: pairing, rejection by a second remote, unpair, heartbeat loss in manual mode (unplug the remote: power off within 5 s), E-stop.
+- [x] Hardware test 2026-12-18: pairing, E-stop, and manual power continuing with the remote unplugged (link loss is status only, by decision).
+- [ ] Still to test on hardware: rejection by a second remote, `POST /api/espnow/unpair` and re-pairing, PAUSE/RESUME on the current firmware.
 - [ ] The remote still requests profile ID `"1"` for StartProfile. Real selection depends on D.
 - [ ] Replace trust-on-first-use auto-pairing with an explicit pair action on the remote's Settings screen (E), and show pairing state on the Web UI.
 - [ ] Telemetry `segmentElapsedSec` currently reports total elapsed; `HeartbeatAck`-based link status isn't shown on the remote yet.
 - [ ] Optional: ESP-NOW encryption (PMK/LMK) for paired peers.
-- [ ] Decide how ESP-NOW and station Wi-Fi share a channel (station mode pins the radio to the router's channel; the remote hops to find it). Test with a router present.
+- [x] ESP-NOW and station Wi-Fi share the router's channel: the controller reports it (`wifiChannel` in telemetry and discovery replies) and the remote follows it. Tested with the router on channel 11 (2026-12-18).
 
 ### C. Controller safety and fault handling (deployment blockers)
 
@@ -86,7 +88,9 @@ Still open:
 - [ ] Decide between LVGL (as specified, PSRAM double-buffering) and the current DFRobot_GDL immediate-mode drawing. Update the spec either way.
 - [ ] Split `main.cpp` into the drivers, managers, and screens planned in spec §5.1.
 - [ ] Profile editor with an on-screen numeric keypad and a curve preview.
-- [ ] Settings screen: scan and pair, rename kilns, °C/°F, brightness, backlight timeout. Persist settings in NVS.
+- [x] Sleep for battery use (2026-12-19): after 2 minutes without a touch the screen and panel go to sleep and the ESP32 light-sleeps with the radio off; a tap wakes it on the same view without pressing anything, and it stays awake while new firmware is on trial. Light sleep, not deep sleep: the touch INT (GPIO16) cannot wake deep sleep. Verified on the board with a 20 s test build (two wakes, no false wakes in 30 s asleep, no re-pairing) and at the 2-minute default. Estimate about 1 mA asleep plus the touch controller; not yet measured.
+- [ ] Measure the remote's current awake and asleep (USB power meter) and size the battery from it; the estimate is about 2 Ah per week at one hour of use a day.
+- [ ] Settings screen: scan and pair, rename kilns, °C/°F, brightness, sleep timeout (now fixed at 2 minutes, `REMOTE_SLEEP_AFTER_MS`). Persist settings in NVS.
 - [ ] Focus view extras: top/bottom ΔT, ramp rate, soak countdown, diagnostics strip (TC status, SD health, SSR window).
 - [ ] Automatic-hold (target temperature) entry from the remote.
 
@@ -121,7 +125,7 @@ Still open:
 
 ### H. Web and API hardening
 
-- [ ] Authentication on state-changing routes, plus CSRF/same-origin protection.
+- [ ] Authentication on state-changing routes, plus CSRF/same-origin protection. (Firmware updates already need the admin password, see J; the admin password could cover the rest.)
 - [ ] Parameter validation with consistent error responses.
 - [ ] UI confirmation for heating actions (the latched-fault banner is done; see C).
 - [ ] Show gateway, RSSI, and uptime in the UI and API. Show ESP-NOW pairing state.
@@ -136,3 +140,23 @@ Still open:
 - [ ] Test unplugged sensor, over-temperature, restart, E-stop (web and ESP-NOW), and remote-out-of-range during a run and in manual mode.
 - [ ] Multi-kiln (2+) ESP-NOW field test, including range and reconnection.
 - [ ] Operator acceptance checklist.
+
+### J. Over-the-air updates
+
+Step 1 (controller updates itself) done 2026-12-19 and tested on the board: password creation, refused unauthenticated upload, 0.5.1-test installed and kept after its trial, and a reset during 0.5.2-test's trial rolled back to 0.5.1-test.
+
+- [x] `min_spiffs.csv` partitions (two 1.9 MB app slots); Wi-Fi settings and pairing survived the change.
+- [x] Admin password (salted, iterated SHA-256 in NVS; USB serial `reset-admin-password`).
+- [x] Firmware page and `POST /api/firmware`: idle, output 0 %, below 150 F; controller identity marker required; restart on success.
+- [x] Trial boot: kept after 60 s on Wi-Fi; rolled back after a crash/reset or 5 min without Wi-Fi.
+- [x] The page reports the last update's outcome, including why it rolled back and which version is running.
+- [x] Install progress on the page: upload bar, restart spinner, and a validation bar timed from the controller's trial clock; resumes on reload.
+- [x] Verified on the board 2026-12-19: 0.5.5-test installed and kept; a reset 10 s into 0.5.6-test's trial rolled back to 0.5.5-test, and the page showed the failure, its reason, and the running version.
+- [ ] Exercise the 5-minute no-Wi-Fi rollback path on the board (needs a test image that does not connect).
+- [x] Step 2: controller updates the paired remote over ESP-NOW. Built 2026-12-19: SD staging with identity check, stop-and-wait transfer (11 host tests incl. a lossy-link simulation), remote receiver with progress screen and trial/rollback, remote version and update record in the heartbeat, a remote section with progress stages on the firmware page. Controller 0.6.0 flashed over USB; remote 0.2.0 (`min_spiffs.csv`) needs its one USB flash.
+- [x] Step 2 hardware test 2026-12-19: remote flashed to 0.2.0 over USB (pairing kept through the partition change); 0.2.1-test sent from the firmware page, installed, and kept after its trial (`result: succeeded`, 0.2.0 to 0.2.1-test).
+- [x] The first attempt failed at 66 % of the upload to the controller: the SD debug log shows `Reset reason: task watchdog` (read via the new `/api/debug/log?files=1` and `?file=`). The web server reads an upload inside one loop pass with no time limit, and an SD write can block for seconds while the card allocates space; either can exceed the 8 s loop watchdog. Fixed 2026-12-19 with `UploadGuard`: during a firmware upload (controller or remote, kiln idle and cool only) the watchdog is 60 s, and the connection is closed after 20 s without data. Needs a hardware retest of a remote image upload.
+- [ ] Find out how long single SD writes can block (FAT allocation on the 30 GB card at 4 MHz SPI). If it is several seconds, firing-log and debug-log appends during a firing could also trip the 8 s watchdog: that fails safe (outputs off, fault latched) but would end the firing.
+- [ ] Still to exercise: reset the remote during a trial and check the rollback and its message on the page; a controller image offered as remote firmware is refused.
+- [ ] Step 3: GitHub Actions builds both firmwares on a tag and publishes them as release files with a manifest (versions, checksums); the controller checks for and installs releases (needs a public repository or a separate public release repository).
+- [ ] Step 4: ESP Web Tools install page (GitHub Pages) for the first USB flash.

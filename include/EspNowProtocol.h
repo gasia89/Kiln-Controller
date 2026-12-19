@@ -22,6 +22,13 @@ enum class EspNowMessageType : uint8_t {
     ProfileListResp  = 0x31,
     ProfileChunkTx   = 0x32,
     ProfileChunkAck  = 0x33,
+    // Remote firmware update (Kiln -> paired Remote); see FirmwareTransfer.h. Stable contract: append only.
+    RemoteFwOffer      = 0x40,
+    RemoteFwOfferReply = 0x41,
+    RemoteFwChunk      = 0x42,
+    RemoteFwChunkAck   = 0x43,
+    RemoteFwFinish     = 0x44,
+    RemoteFwResult     = 0x45,
     EmergencyStop    = 0xFF
 };
 
@@ -143,10 +150,61 @@ struct EspNowCommandAckPayload {
     uint8_t errorCode; // CommandError
 };
 
-// Heartbeat (Remote -> Kiln, ~1 Hz, message type HeartbeatAck) carries no payload.
+// Heartbeat (Remote -> Kiln, ~1 Hz, message type HeartbeatAck).
 // The paired remote sends it while it is running; the kiln reports the link as active while
 // keepalives arrive. Link loss is status only: it never changes what the kiln is doing.
+// Remotes from 2026-12-19 on carry EspNowRemoteStatusPayload; older remotes send no payload.
 constexpr uint32_t kEspNowRemoteLinkTimeoutMs = 5000;
+
+constexpr uint8_t kRemoteFirmwareUpdateProtocol = 1; // RemoteFw* messages as defined here
+
+struct EspNowRemoteStatusPayload {
+    char firmwareVersion[24];  // running version (null-terminated)
+    uint8_t updateProtocol;    // 0: no wireless updates; 1: understands the RemoteFw* messages
+    uint8_t updateResult;      // FirmwareUpdateResult of the last update
+    uint8_t updateFailure;     // RemoteUpdateFailure, when updateResult is RolledBack
+    uint8_t reserved;
+    uint16_t trialElapsedSec;  // on trial: seconds since boot
+    uint16_t trialHealthySec;  // on trial: seconds needed (0 when not on trial)
+    char lastUpdateFrom[24];   // version the last update replaced
+    char lastUpdateTo[24];     // version the last update tried to install ("" if it never started)
+};
+
+struct EspNowRemoteFwOfferPayload {
+    uint32_t transferId;
+    uint32_t totalSize;
+    char version[24];          // version being sent, for the remote's progress screen
+};
+
+struct EspNowRemoteFwOfferReplyPayload {
+    uint32_t transferId;
+    uint8_t status;            // FirmwareTransferStatus
+};
+
+// Sent as the 10-byte header plus `length` data bytes.
+struct EspNowRemoteFwChunkPayload {
+    uint32_t transferId;
+    uint32_t offset;
+    uint16_t length;
+    uint8_t data[200];         // kFirmwareChunkMaxData
+};
+constexpr uint16_t kEspNowRemoteFwChunkHeaderSize = 10;
+
+struct EspNowRemoteFwChunkAckPayload {
+    uint32_t transferId;
+    uint32_t nextOffset;       // next byte the remote wants
+    uint8_t status;            // FirmwareTransferStatus
+};
+
+struct EspNowRemoteFwFinishPayload {
+    uint32_t transferId;
+};
+
+// After Ok the remote restarts into the new firmware (on trial).
+struct EspNowRemoteFwResultPayload {
+    uint32_t transferId;
+    uint8_t status;            // FirmwareTransferStatus
+};
 
 // Emergency Stop (Remote -> Kiln / Broadcast)
 struct EspNowEmergencyStopPayload {

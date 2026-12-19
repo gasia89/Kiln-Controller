@@ -25,6 +25,8 @@ public:
 
     String text() const;                            // Live memory buffer for Web UI
     String readSdLog(size_t maxBytes = 8192) const; // Reads recent log history directly from SD
+    String listSdLogFiles() const;                   // JSON array of the hourly files: [{name,size}]
+    File openSdLogFile(const String& name) const;    // name must be log_NNNNN.txt; empty File otherwise
 
 private:
     void append(const String& value);

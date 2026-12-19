@@ -1,6 +1,13 @@
 #include "KilnWebServer.h"
 #include "EspNowKilnService.h"
 #include "FiringLogger.h"
+#include "AdminPassword.h"
+#include "FirmwareUpdater.h"
+#include "FirmwareVersion.h"
+#include "RemoteFirmwareUpdater.h"
+#include "UploadGuard.h"
+#include <esp_task_wdt.h>
+#include <mbedtls/base64.h>
 #include <ArduinoJson.h>
 #include "DebugLog.h"
 
@@ -114,7 +121,7 @@ input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right
 .step-table{width:100%;border-collapse:collapse;margin-top:.8rem;font-size:.88rem}.step-table th,.step-table td{padding:.45rem .6rem;text-align:left;border-bottom:1px solid var(--border)}.step-table th{color:var(--muted);font-weight:600}
 .segment{border:1px solid var(--border);margin:.6rem 0;background:var(--surface);border-radius:6px}.segment-header{display:flex;justify-content:space-between;align-items:center;padding:.6rem;cursor:grab}.segment-body{padding:0 .6rem .6rem}.segment-remove{font-size:1.3rem;font-weight:700;cursor:pointer;line-height:1;padding:0 .2rem;color:var(--muted);transition:color .2s}.segment-remove:hover{color:#a92323}
 </style></head><body><main><header class="app-header"><h1>Kiln Manager</h1><button class="menu-button" aria-label="Open menu" onclick="toggleMenu(true)">&#9776;</button></header>
-<div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleMenu(false)"></div><aside id="drawer" class="drawer" aria-label="Main menu"><h2>Menu</h2><button class="drawer-entry" onclick="showSettings()">Settings</button><section id="settings" class="settings"><h3>Settings</h3><div class="setting-row"><span>Light/Dark Mode</span><label class="switch"><input id="darkMode" type="checkbox" onchange="setTheme(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>Debug Menu</span><label class="switch"><input id="debugToggle" type="checkbox" onchange="setDebugMenu(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>SD Card</span><span id="sdStatus">Checking...</span></div><h3>Firing logs</h3><div id="firingLogs" class="firing-logs">Open Settings to load.</div><label for="units">Units<select id="units" onchange="setUnits(this.value)"><option value="celsius">Celsius</option><option value="fahrenheit">Fahrenheit</option></select></label></section></aside>
+<div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleMenu(false)"></div><aside id="drawer" class="drawer" aria-label="Main menu"><h2>Menu</h2><button class="drawer-entry" onclick="showSettings()">Settings</button><section id="settings" class="settings"><h3>Settings</h3><div class="setting-row"><span>Light/Dark Mode</span><label class="switch"><input id="darkMode" type="checkbox" onchange="setTheme(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>Debug Menu</span><label class="switch"><input id="debugToggle" type="checkbox" onchange="setDebugMenu(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>SD Card</span><span id="sdStatus">Checking...</span></div><div class="setting-row"><span>Firmware</span><span><span id="fwVersion"></span> <a href="/firmware">Update</a></span></div><h3>Firing logs</h3><div id="firingLogs" class="firing-logs">Open Settings to load.</div><label for="units">Units<select id="units" onchange="setUnits(this.value)"><option value="celsius">Celsius</option><option value="fahrenheit">Fahrenheit</option></select></label></section></aside>
 
 <div id="faultBanner" class="fault-banner"><strong>SAFETY FAULT &mdash; heating disabled.</strong> <span id="faultText"></span><div style="margin-top:.5rem"><button onclick="clearFaults()">Clear faults</button> <span id="faultMsg"></span></div></div>
 <div id="inhibitBanner" class="inhibit-banner">Heating inhibited: not all thermocouples are reading.</div>
@@ -334,7 +341,7 @@ async function startSelectedProfile(){if(!profileId){profileMessage.textContent=
 async function deleteSelectedProfile(){if(!profileId)return;await fetch('/api/profiles?id='+profileId,{method:'DELETE'});profileId=0;await loadProfiles();loadSelectedProfile()}
 function exportProfile(){if(profileId)window.location='/api/profile/export?id='+profileId}
 async function importProfile(){const file=profileFile.files[0];if(!file)return;const response=await fetch('/api/profiles/import',{method:'POST',headers:{'Content-Type':'application/json'},body:await file.text()});const result=await response.json();profileMessage.textContent=result.ok?'Profile imported':'Import rejected';if(result.ok){profileId=result.id;await loadProfiles();profileSelect.value=profileId;await loadSelectedProfile()}}
-async function refresh(){try{const s=await (await fetch('/api/status')).json();document.getElementById('readings').innerHTML=s.sensors.map((x,i)=>'Sensor '+(i+1)+': '+(x.valid?toDisplay(x.fahrenheit).toFixed(1)+' '+(units==='fahrenheit'?'F':'C'):'<span style="color:#a92323">Invalid ('+(x.fault||'error')+')</span>')).join('<br>')||'No sensors';target.value=toDisplay(s.targetFahrenheit).toFixed(1);mode.value=s.mode;showSafety(s);const sd=document.getElementById('sdStatus');if(sd){if(s.sdMounted){const sz=s.sdSizeMB>1024?(s.sdSizeMB/1024).toFixed(1)+' GB':s.sdSizeMB+' MB';sd.textContent='Detected ('+sz+')';sd.style.color='var(--accent)'}else{sd.textContent='Not detected';sd.style.color='var(--muted)'}}}catch(e){}}
+async function refresh(){try{const s=await (await fetch('/api/status')).json();document.getElementById('readings').innerHTML=s.sensors.map((x,i)=>'Sensor '+(i+1)+': '+(x.valid?toDisplay(x.fahrenheit).toFixed(1)+' '+(units==='fahrenheit'?'F':'C'):'<span style="color:#a92323">Invalid ('+(x.fault||'error')+')</span>')).join('<br>')||'No sensors';target.value=toDisplay(s.targetFahrenheit).toFixed(1);mode.value=s.mode;showSafety(s);const fw=document.getElementById('fwVersion');if(fw&&s.firmwareVersion){fw.textContent=s.firmwareVersion+(s.firmwareUpdate==='rolled_back'?' (last update failed)':'');fw.style.color=s.firmwareUpdate==='rolled_back'?'#a92323':''}const sd=document.getElementById('sdStatus');if(sd){if(s.sdMounted){const sz=s.sdSizeMB>1024?(s.sdSizeMB/1024).toFixed(1)+' GB':s.sdSizeMB+' MB';sd.textContent='Detected ('+sz+')';sd.style.color='var(--accent)'}else{sd.textContent='Not detected';sd.style.color='var(--muted)'}}}catch(e){}}
 async function refreshDebugLog(){if(!debugToggle.checked&&currentTab!=='manual')return;try{const response=await fetch('/api/debug/log');if(!response.ok)return;const dp=document.getElementById('debug-panel');if(dp)dp.style.display='block';debugOutput.textContent=await response.text();debugOutput.scrollTop=debugOutput.scrollHeight}catch(e){}}
 setTheme(savedDark);setDebugMenu(savedDebug);document.getElementById('units').value=units;updateUnitLabels();addSegment('ramp',false);loadProfiles();setInterval(refresh,2000);refresh();
 setInterval(refreshDebugLog,1000);refreshDebugLog();
@@ -366,6 +373,16 @@ setInterval(refreshDebugLog,1000);refreshDebugLog();
     server_.on("/api/faults/clear", HTTP_POST, [this]() { handleClearFaults(); });
     server_.on("/api/firings", HTTP_GET, [this]() { sendFiringLogs(); });
     server_.on("/api/firing", HTTP_GET, [this]() { sendFiringLog(); });
+    server_.on("/firmware", HTTP_GET, [this]() { sendFirmwarePage(); });
+    server_.on("/api/firmware/status", HTTP_GET, [this]() { sendFirmwareStatus(); });
+    server_.on("/api/admin/password", HTTP_POST, [this]() { handleAdminPassword(); });
+    server_.on("/api/firmware", HTTP_POST, [this]() { handleFirmwareUploadDone(); }, [this]() { handleFirmwareUploadChunk(); });
+    server_.on("/api/remote-firmware/status", HTTP_GET, [this]() { sendRemoteFirmwareStatus(); });
+    server_.on("/api/remote-firmware", HTTP_POST, [this]() { handleRemoteFirmwareUploadDone(); }, [this]() { handleRemoteFirmwareUploadChunk(); });
+    server_.on("/api/remote-firmware/send", HTTP_POST, [this]() { handleRemoteFirmwareSend(); });
+    server_.on("/api/remote-firmware/cancel", HTTP_POST, [this]() { handleRemoteFirmwareCancel(); });
+    const char* headerKeys[] = {"Authorization"};
+    server_.collectHeaders(headerKeys, 1);
     server_.begin();
 }
 
@@ -373,6 +390,21 @@ void KilnWebServer::handleClient() { server_.handleClient(); }
 
 #if KILN_DEBUG
 void KilnWebServer::sendDebugLog() {
+    // ?files=1 lists the hourly SD logs; ?file=log_NNNNNN.txt downloads one.
+    if (server_.hasArg("files")) {
+        server_.send(200, "application/json", debugLog.listSdLogFiles());
+        return;
+    }
+    if (server_.hasArg("file")) {
+        File file = debugLog.openSdLogFile(server_.arg("file"));
+        if (!file) {
+            server_.send(404, "text/plain", "No such log file");
+            return;
+        }
+        server_.streamFile(file, "text/plain");
+        file.close();
+        return;
+    }
     if (server_.hasArg("source") && server_.arg("source") == "sd") {
         server_.send(200, "text/plain", debugLog.readSdLog());
     } else {
@@ -392,6 +424,7 @@ void KilnWebServer::sendStatus() {
                   ",\"profileState\":" + String(static_cast<int>(controller_.profileState())) +
                   ",\"wifiState\":\"" + wifi_.stateName() +
                   "\",\"ip\":\"" + wifi_.ipAddress() +
+                  "\",\"firmwareVersion\":\"" KILN_FIRMWARE_VERSION
                   "\",\"sdMounted\":" + String(sdMounted ? "true" : "false") +
                   ",\"sdSizeMB\":" + String(sdSizeMB) +
                   ",\"sdLogEnabled\":" + String(debugLog.isSdLoggingEnabled() ? "true" : "false") +
@@ -417,6 +450,9 @@ void KilnWebServer::sendStatus() {
     }
     if (firingLogger_ != nullptr) {
         json += ",\"firingLog\":\"" + firingLogger_->activeFileName() + "\"";
+    }
+    if (firmwareUpdater_ != nullptr) {
+        json += ",\"firmwareUpdate\":\"" + String(firmwareUpdateResultName(firmwareUpdater_->lastResult())) + "\"";
     }
     const uint32_t faults = controller_.faults();
     json += ",\"faults\":" + String(faults) +
@@ -731,5 +767,465 @@ void KilnWebServer::handleEspNowUnpair() {
 
 void KilnWebServer::handleWiFiReset() {
     wifi_.clearCredentials();
+    server_.send(200, "application/json", "{\"ok\":true}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Firmware updates (admin password protected)
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+constexpr char kAdminRealm[] = "KilnManager admin";
+}
+
+void KilnWebServer::setFirmwareUpdater(FirmwareUpdater* updater, AdminPassword* adminPassword) {
+    firmwareUpdater_ = updater;
+    adminPassword_ = adminPassword;
+}
+
+// HTTP Basic authentication against the admin password; the user name is ignored.
+bool KilnWebServer::isAuthorized() {
+    if (adminPassword_ == nullptr || !adminPassword_->isSet() || !server_.hasHeader("Authorization")) {
+        return false;
+    }
+    const String header = server_.header("Authorization");
+    if (!header.startsWith("Basic ")) {
+        return false;
+    }
+    if (lastAuthFailureMs_ != 0 && millis() - lastAuthFailureMs_ < 1000) {
+        return false; // slow down password guessing
+    }
+    const String encoded = header.substring(6);
+    unsigned char decoded[200];
+    size_t decodedLength = 0;
+    if (encoded.length() > 260 ||
+        mbedtls_base64_decode(decoded, sizeof(decoded) - 1, &decodedLength, reinterpret_cast<const unsigned char*>(encoded.c_str()), encoded.length()) != 0) {
+        lastAuthFailureMs_ = millis();
+        return false;
+    }
+    decoded[decodedLength] = '\0';
+    const char* colon = strchr(reinterpret_cast<const char*>(decoded), ':');
+    const bool ok = colon != nullptr && adminPassword_->verify(String(colon + 1));
+    memset(decoded, 0, sizeof(decoded));
+    if (!ok) {
+        lastAuthFailureMs_ = millis();
+    }
+    return ok;
+}
+
+void KilnWebServer::sendFirmwareStatus() {
+    String json = "{\"version\":\"" KILN_FIRMWARE_VERSION "\"";
+    if (firmwareUpdater_ != nullptr) {
+        json += ",\"slot\":\"";
+        appendJsonString(json, firmwareUpdater_->runningSlot());
+        json += "\",\"onTrial\":" + String(firmwareUpdater_->pendingVerification() ? "true" : "false");
+        if (firmwareUpdater_->pendingVerification()) {
+            // Trial timing (ms since boot) so the page can show validation progress.
+            const BootValidationConfig& trial = firmwareUpdater_->trialConfig();
+            json += ",\"trial\":{\"elapsedMs\":" + String(millis()) + ",\"healthyAfterMs\":" + String(trial.healthyAfterMs) +
+                    ",\"deadlineMs\":" + String(trial.deadlineMs) + ",\"wifiConnected\":" +
+                    String(wifi_.state() == WiFiProvisioningManager::State::Connected ? "true" : "false") + "}";
+        }
+        json += ",\"blocked\":\"";
+        appendJsonString(json, firmwareUpdateBlockMessage(firmwareUpdater_->blockReason()));
+        json += "\",\"lastUpdate\":{\"result\":\"";
+        appendJsonString(json, firmwareUpdateResultName(firmwareUpdater_->lastResult()));
+        json += "\",\"from\":\"";
+        appendJsonString(json, firmwareUpdater_->lastFromVersion().c_str());
+        json += "\",\"to\":\"";
+        appendJsonString(json, firmwareUpdater_->lastToVersion().c_str());
+        json += "\",\"reason\":\"";
+        appendJsonString(json, firmwareUpdater_->lastFailureReason().c_str());
+        json += "\"}";
+    }
+    json += ",\"passwordSet\":" + String(adminPassword_ != nullptr && adminPassword_->isSet() ? "true" : "false") + "}";
+    server_.sendHeader("Cache-Control", "no-store");
+    server_.send(200, "application/json", json);
+}
+
+// First use: anyone on the network may set the password (like pairing, trust on first use).
+// Afterwards changing it needs the current password.
+void KilnWebServer::handleAdminPassword() {
+    if (adminPassword_ == nullptr) {
+        server_.send(503, "application/json", "{\"error\":\"Unavailable\"}");
+        return;
+    }
+    if (adminPassword_->isSet() && !isAuthorized()) {
+        server_.requestAuthentication(BASIC_AUTH, kAdminRealm, "{\"error\":\"Admin password required\"}");
+        return;
+    }
+    String error;
+    if (!adminPassword_->set(server_.arg("password"), error)) {
+        String json = "{\"error\":\"";
+        appendJsonString(json, error.c_str());
+        json += "\"}";
+        server_.send(400, "application/json", json);
+        return;
+    }
+    debugLog.println("Admin password set.");
+    server_.send(200, "application/json", "{\"ok\":true}");
+}
+
+void KilnWebServer::handleFirmwareUploadChunk() {
+    HTTPUpload& upload = server_.upload();
+    esp_task_wdt_reset(); // the whole upload runs inside one loop() pass
+    switch (upload.status) {
+    case UPLOAD_FILE_START:
+        uploadInstallStarted_ = false;
+        uploadInstalled_ = false;
+        uploadError_ = "";
+        uploadStartedMs_ = millis();
+        if (firmwareUpdater_ == nullptr) {
+            uploadError_ = "Firmware updates are not available.";
+        } else if (!isAuthorized()) {
+            uploadError_ = "Admin password required.";
+        } else if (firmwareUpdater_->beginInstall(uploadError_)) {
+            uploadInstallStarted_ = true;
+            UploadGuard::begin(server_.client().fd());
+        }
+        if (!uploadInstallStarted_) {
+            // Refuse the rest of the body instead of reading (and blocking the control loop) for it.
+            debugLog.print("Firmware upload refused: ");
+            debugLog.println(uploadError_);
+            server_.client().stop();
+        }
+        break;
+    case UPLOAD_FILE_WRITE:
+        UploadGuard::noteData();
+        if (uploadInstallStarted_ && uploadError_.length() == 0) {
+            firmwareUpdater_->writeChunk(upload.buf, upload.currentSize, uploadError_);
+        }
+        break;
+    case UPLOAD_FILE_END:
+        if (uploadInstallStarted_ && uploadError_.length() == 0) {
+            uploadInstalled_ = firmwareUpdater_->finishInstall(uploadError_);
+        }
+        UploadGuard::end();
+        break;
+    case UPLOAD_FILE_ABORTED:
+        UploadGuard::end();
+        if (firmwareUpdater_ != nullptr) {
+            firmwareUpdater_->abortInstall();
+        }
+        if (uploadError_.length() == 0) {
+            uploadError_ = UploadGuard::stalled() ? "The upload stopped: nothing arrived for 20 seconds." : "The upload was interrupted.";
+        }
+        debugLog.print("Firmware upload aborted: ");
+        debugLog.println(uploadError_);
+        break;
+    }
+}
+
+void KilnWebServer::handleFirmwareUploadDone() {
+    UploadGuard::end(); // in case the body ended without END/ABORTED
+    if (uploadInstalled_) {
+        server_.send(200, "application/json", "{\"ok\":true,\"restarting\":true}");
+        delay(500); // let the response leave before restarting
+        ESP.restart();
+        return;
+    }
+    if (firmwareUpdater_ != nullptr) {
+        firmwareUpdater_->abortInstall();
+    }
+    if (uploadError_.length() == 0) {
+        uploadError_ = "No firmware file was received.";
+    }
+    // A long upload kept the control loop (and the thermocouple reads) waiting; restart into the current
+    // firmware rather than resume with stale readings. The kiln was idle, so nothing is interrupted.
+    const bool restart = uploadInstallStarted_ && millis() - uploadStartedMs_ > 5000;
+    String json = "{\"error\":\"";
+    appendJsonString(json, uploadError_.c_str());
+    json += "\",\"restarting\":" + String(restart ? "true" : "false") + "}";
+    server_.send(400, "application/json", json);
+    uploadInstallStarted_ = false;
+    if (restart) {
+        delay(500);
+        ESP.restart();
+    }
+}
+
+void KilnWebServer::sendFirmwarePage() {
+    if (adminPassword_ != nullptr && adminPassword_->isSet() && !isAuthorized()) {
+        server_.requestAuthentication(BASIC_AUTH, kAdminRealm, "Admin password required. Any user name works.");
+        return;
+    }
+    server_.sendHeader("Cache-Control", "no-store");
+    server_.send(200, "text/html", R"HTML(
+<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kiln Manager Firmware</title><style>
+body{font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;background:#f4f1ea;color:#24231f}
+main{background:white;padding:1.5rem;border:1px solid #d7d0c2;border-radius:8px}h1{margin-top:0}h2{font-size:1.1rem;margin-top:1.6rem}
+label{display:block;margin-top:.8rem;font-weight:600}input,button{font:inherit;padding:.55rem;margin-top:.35rem}
+input[type=password]{width:100%;box-sizing:border-box}button{cursor:pointer}.note{color:#6b665b;font-size:.92rem}
+#blocked{color:#a92323;font-weight:600}.notice{padding:.8rem 1rem;border-radius:6px;margin:1rem 0}
+.notice.bad{background:#fbe9e7;border:1px solid #e0a39a;color:#7a1d12}.notice.good{background:#e9f4ea;border:1px solid #a7cfa9;color:#1f4d22}
+.notice.info{background:#eef2f8;border:1px solid #b5c3d9;color:#25364f}
+.stages{list-style:none;padding:0;margin:1.2rem 0}.stages li{display:flex;gap:.75rem;align-items:flex-start;margin:.8rem 0;color:#8a8477}
+.stages li.active,.stages li.done,.stages li.failed{color:#24231f}.stages li>div{flex:1}
+.stages .icon{flex:0 0 1.15rem;height:1.15rem;margin-top:.15rem;border-radius:50%;border:2px solid #cfc8b8;box-sizing:border-box;position:relative}
+.stages li.active .icon{border-color:#e3dccd;border-top-color:#b5541c;animation:spin .9s linear infinite}
+.stages li.done .icon{border:none;background:#2e7d32}.stages li.failed .icon{border:none;background:#a92323}
+.stages li.done .icon:after,.stages li.failed .icon:after{position:absolute;inset:0;text-align:center;line-height:1.15rem;color:#fff;font-size:.75rem;font-weight:700}
+.stages li.done .icon:after{content:'\2713'}.stages li.failed .icon:after{content:'\2715'}
+.stages .label{font-weight:600;display:block}.stages .detail{display:block;font-size:.9rem;color:#6b665b;margin-top:.1rem}
+.stages progress{width:100%;margin-top:.35rem}@keyframes spin{to{transform:rotate(360deg)}}#msg{font-weight:600;min-height:1.4rem}progress{width:100%;margin-top:.6rem}
+</style></head><body><main><h1>Firmware</h1>
+<p>Running version <strong id="version">...</strong> <span class="note" id="slot"></span></p>
+<div id="lastUpdate" class="notice" hidden></div>
+<section id="create" hidden><h2>Create an admin password</h2>
+<p class="note">Firmware updates need an admin password. Choose one now (8 to 64 characters) and keep it somewhere safe.
+If it is lost, it can only be reset over USB.</p>
+<label>Password<input id="newPassword" type="password" autocomplete="new-password"></label>
+<label>Repeat password<input id="newPassword2" type="password" autocomplete="new-password"></label>
+<button onclick="savePassword()">Save password</button></section>
+<section id="update" hidden><h2>Install an update</h2>
+<p class="note">Choose a KilnManager controller firmware file (.bin). The kiln must be idle and below 150 F.
+The controller restarts into the new firmware and keeps it once it is back on Wi-Fi for a minute; otherwise it
+returns to the current version on its own.</p>
+<p id="blocked"></p>
+<input id="file" type="file" accept=".bin"><br><button id="install" onclick="upload()">Install</button>
+<ol id="stages" class="stages" hidden>
+<li id="st-upload"><span class="icon"></span><div><span class="label">Uploading firmware</span><span class="detail"></span><progress max="100" value="0" hidden></progress></div></li>
+<li id="st-restart"><span class="icon"></span><div><span class="label">Restarting and reconnecting to Wi-Fi</span><span class="detail"></span></div></li>
+<li id="st-validate"><span class="icon"></span><div><span class="label">Running firmware validation</span><span class="detail"></span><progress max="100" value="0" hidden></progress></div></li>
+</ol></section>
+<p id="msg"></p>
+<section id="remote" hidden><h2>Update the remote</h2>
+<p>Remote firmware <strong id="rVersion">...</strong> <span class="note" id="rLink"></span></p>
+<div id="rNotice" class="notice" hidden></div>
+<p class="note">Choose a KilnManager remote firmware file (.bin). It is stored on the controller's SD card and sent to the
+paired remote over its wireless link, which takes a few minutes. Keep the remote switched on and near the kiln. The remote
+keeps the new firmware once it is talking to the kiln again; otherwise it returns to its current version on its own.</p>
+<p id="rBlocked" style="color:#a92323;font-weight:600"></p>
+<p class="note" id="rStaged"></p>
+<input id="rFile" type="file" accept=".bin"><br><button id="rInstall" onclick="remoteInstall()">Install on remote</button>
+<button id="rCancel" onclick="remoteCancel()" hidden>Cancel</button>
+<ol id="rStages" class="stages" hidden>
+<li id="st-rupload"><span class="icon"></span><div><span class="label">Uploading to the controller</span><span class="detail"></span><progress max="100" value="0" hidden></progress></div></li>
+<li id="st-rsend"><span class="icon"></span><div><span class="label">Sending to the remote</span><span class="detail"></span><progress max="100" value="0" hidden></progress></div></li>
+<li id="st-rrestart"><span class="icon"></span><div><span class="label">Remote restarting and reconnecting to the kiln</span><span class="detail"></span></div></li>
+<li id="st-rvalidate"><span class="icon"></span><div><span class="label">Running firmware validation</span><span class="detail"></span><progress max="100" value="0" hidden></progress></div></li>
+</ol><p id="rMsg" style="font-weight:600"></p></section>
+<section id="change" hidden><h2>Change admin password</h2>
+<label>New password<input id="changePassword" type="password" autocomplete="new-password"></label>
+<button onclick="changePassword()">Change password</button></section>
+<p class="note"><a href="/">Back to Kiln Manager</a></p>
+</main><script>
+const $=id=>document.getElementById(id);const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function status(){return (await fetch('/api/firmware/status',{cache:'no-store'})).json()}
+function esc(t){return String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function describe(s){const u=s.lastUpdate||{};const to=u.to?'version '+esc(u.to):'the new firmware';
+// A record that does not match the running version is stale (the firmware was since changed over USB).
+if((u.result==='succeeded'&&u.to&&u.to!==s.version)||(u.result==='rolled_back'&&u.from&&u.from!==s.version))return null;
+if(u.result==='rolled_back')return['bad','<strong>The last update did not install.</strong> Updating to '+to+' failed: '+esc(u.reason||'it was not confirmed working')+'. The controller went back to version '+esc(s.version)+', which is running now. Nothing else changed, and you can try the update again.'];
+if(u.result==='on_trial')return['info','Version '+esc(s.version)+' was just installed and is on trial. It is kept once it has been on Wi-Fi for a minute; if anything goes wrong first, the controller goes back to version '+esc(u.from||'the previous one')+'.'];
+if(u.result==='succeeded')return['good','The last update installed and was confirmed: version '+esc(u.from||'?')+' to '+esc(u.to||s.version)+'.'];
+return null}
+function showNotice(s){const n=describe(s);const el=$('lastUpdate');if(!n){el.hidden=true;return}el.className='notice '+n[0];el.innerHTML=n[1];el.hidden=false}
+async function load(){const s=await status();$('version').textContent=s.version;$('slot').textContent='('+s.slot+(s.onTrial?', on trial':'')+')';showNotice(s);
+if(!s.passwordSet){$('create').hidden=false;return}$('update').hidden=false;$('change').hidden=false;loadRemote();
+$('blocked').textContent=s.blocked||'';$('install').disabled=!!s.blocked||s.onTrial;if(s.onTrial&&!following)follow(s)}
+async function postPassword(value){const r=await fetch('/api/admin/password',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({password:value})});
+let j={};try{j=await r.json()}catch(e){}return r.ok?'':(j.error||('Error '+r.status))}
+async function savePassword(){if($('newPassword').value!==$('newPassword2').value){$('msg').textContent='The passwords do not match.';return}
+const e=await postPassword($('newPassword').value);if(e){$('msg').textContent=e;return}$('msg').textContent='Saved. Your browser will now ask for it (any user name).';await sleep(1200);location.reload()}
+async function changePassword(){const e=await postPassword($('changePassword').value);$('msg').textContent=e||'Password changed. Your browser may ask for the new one.'}
+// --- Install progress: three stages, each pending / active / done / failed ---
+let following=false;
+function stage(id,state,detail,percent){const li=$('st-'+id);li.className=state;if(detail!==undefined)li.querySelector('.detail').textContent=detail;
+const bar=li.querySelector('progress');if(bar){bar.hidden=percent===undefined;if(percent!==undefined)bar.value=percent}}
+function resetStages(){$('stages').hidden=false;for(const id of ['upload','restart','validate'])stage(id,'',' ')}
+function upload(){const f=$('file').files[0];if(!f){$('msg').textContent='Choose a firmware file first.';return}
+const fd=new FormData();fd.append('firmware',f,f.name);const x=new XMLHttpRequest();x.open('POST','/api/firmware');
+$('install').disabled=true;$('msg').textContent='';resetStages();stage('upload','active','Sending '+f.name,0);
+x.upload.onprogress=e=>{if(e.lengthComputable){const pct=Math.round(e.loaded*100/e.total);stage('upload','active',pct<100?pct+'% sent':'Checking and installing...',pct)}};
+x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(e){}
+if(x.status===200){stage('upload','done','Installed',100);follow(null)}
+else{stage('upload','failed',(j.error||('Error '+x.status))+(j.restarting?' The controller is restarting with its current firmware.':' The current firmware is unchanged.'));$('install').disabled=false}};
+x.onerror=async()=>{let why='';try{const s=await status();why=s.blocked||''}catch(e){}stage('upload','failed',(why||'The upload was refused or interrupted.')+' The current firmware is unchanged.');$('install').disabled=false};
+x.send(fd)}
+// Follows the restart and the trial until the new firmware is kept or rolled back. The trial deadline is
+// 5 minutes, so give up a little after that. Called after an install, or on page load during a trial.
+async function follow(initial){following=true;$('install').disabled=true;$('stages').hidden=false;
+if(initial){stage('upload','done','Installed');stage('restart','done','Back on Wi-Fi')}
+else{stage('restart','active','The controller is restarting into the new firmware...');await sleep(4000)}
+let validating=!!initial;const start=Date.now();let s=initial;
+while(Date.now()-start<420000){
+if(!s){try{s=await status()}catch(e){s=null}}
+if(!s){if(validating)stage('validate','active','The controller restarted during validation. Waiting for it to come back...');
+else stage('restart','active','Waiting for the controller to come back on Wi-Fi...');await sleep(2000);continue}
+const r=(s.lastUpdate||{}).result;$('version').textContent=s.version;$('slot').textContent='('+s.slot+(s.onTrial?', on trial':'')+')';
+if(r==='rolled_back'){stage('restart','done');stage('validate','failed','Did not pass: '+((s.lastUpdate||{}).reason||'not confirmed working')+'. Back on version '+s.version+'.');finish(s,false);return}
+if(r==='succeeded'&&!s.onTrial){stage('restart','done');stage('validate','done','Passed. Version '+s.version+' is installed.',100);finish(s,true);return}
+if(s.onTrial&&s.trial){validating=true;stage('restart','done','Back on Wi-Fi as version '+s.version);const t=s.trial;
+const pct=Math.min(100,Math.round(t.elapsedMs*100/t.healthyAfterMs));const left=Math.ceil((t.healthyAfterMs-t.elapsedMs)/1000);
+stage('validate','active',left>0?'Checking that the new firmware runs and stays on Wi-Fi: about '+left+' s left':(t.wifiConnected?'Confirming...':'Waiting for the controller to reconnect to Wi-Fi...'),pct)}
+s=null;await sleep(1000)}
+stage(validating?'validate':'restart','failed','No answer yet. Reload this page in a few minutes to see the result.');following=false}
+function finish(s,ok){following=false;showNotice(s);$('msg').textContent=ok?'Update complete.':'Update failed. See the message above.';load()}
+// --- Remote firmware: stored on the SD card, sent over ESP-NOW, then the remote's own trial ---
+let rFollowing=false;
+async function rStatus(){return (await fetch('/api/remote-firmware/status',{cache:'no-store'})).json()}
+function rDescribe(r){if(!r.known)return null;const to=r.to?'version '+esc(r.to):'the new firmware';
+if((r.result==='succeeded'&&r.to&&r.to!==r.version)||(r.result==='rolled_back'&&r.from&&r.from!==r.version))return null;
+if(r.result==='rolled_back')return['bad','<strong>The last remote update did not install.</strong> Updating to '+to+' failed: '+esc(r.reason||'it was not confirmed working')+'. The remote went back to version '+esc(r.version)+', which is running now. You can try again.'];
+if(r.result==='on_trial')return['info','Version '+esc(r.version)+' was just installed on the remote and is on trial.'];
+if(r.result==='succeeded')return['good','The last remote update installed and was confirmed: version '+esc(r.from||'?')+' to '+esc(r.to||r.version)+'.'];
+return null}
+function rShow(s){const r=s.remote||{};
+$('rVersion').textContent=!r.paired?'(no remote paired)':r.known?r.version:'unknown';
+$('rLink').textContent=r.paired?(r.linkActive?'(connected)':'(not connected)'):'';
+const n=rDescribe(r);const el=$('rNotice');if(n){el.className='notice '+n[0];el.innerHTML=n[1];el.hidden=false}else el.hidden=true;
+$('rStaged').textContent=s.staged?'Stored on the controller: version '+s.staged.version+'. Choose no file to send this one.':'';
+$('rBlocked').textContent=s.blocked||''}
+async function loadRemote(){let s;try{s=await rStatus()}catch(e){return}$('remote').hidden=false;rShow(s);
+const t=s.transfer||{};$('rInstall').disabled=rFollowing;
+if(!rFollowing&&(t.phase==='sending'||(t.phase==='installed'&&t.installedAgoSec<360)))rFollow(true)}
+function rReset(){$('rStages').hidden=false;for(const id of ['rupload','rsend','rrestart','rvalidate'])stage(id,'',' ')}
+function rDone(ok,text){rFollowing=false;$('rCancel').hidden=true;$('rInstall').disabled=false;$('rMsg').textContent=text;loadRemote()}
+async function remoteInstall(){const f=$('rFile').files[0];$('rMsg').textContent='';
+let s;try{s=await rStatus()}catch(e){$('rMsg').textContent='The controller did not answer.';return}
+if(!f&&!s.staged){$('rMsg').textContent='Choose a remote firmware file first.';return}
+$('rInstall').disabled=true;rReset();
+if(f){const err=await rUpload(f);if(err){stage('rupload','failed',err+' Nothing was changed.');$('rInstall').disabled=false;return}}
+else stage('rupload','done','Using the stored version '+s.staged.version);
+const r=await fetch('/api/remote-firmware/send',{method:'POST'});let j={};try{j=await r.json()}catch(e){}
+if(!r.ok){stage('rsend','failed',(j.error||('Error '+r.status))+' The remote is unchanged.');$('rInstall').disabled=false;return}
+rFollow(false)}
+function rUpload(f){return new Promise(resolve=>{const fd=new FormData();fd.append('firmware',f,f.name);const x=new XMLHttpRequest();
+x.open('POST','/api/remote-firmware');stage('rupload','active','Sending '+f.name,0);
+x.upload.onprogress=e=>{if(e.lengthComputable){const pct=Math.round(e.loaded*100/e.total);stage('rupload','active',pct<100?pct+'% sent':'Checking and storing...',pct)}};
+x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(e){}if(x.status===200){stage('rupload','done','Stored on the SD card',100);resolve('')}else resolve(j.error||('Error '+x.status))};
+x.onerror=async()=>{let why='';try{why=(await rStatus()).blocked||''}catch(e){}resolve(why||'The upload was refused or interrupted.')};x.send(fd)})}
+async function remoteCancel(){await fetch('/api/remote-firmware/cancel',{method:'POST'})}
+// Follows sending, the remote's restart and its trial (healthy after 30 s, deadline 3 min).
+async function rFollow(resumed){rFollowing=true;$('rInstall').disabled=true;$('rStages').hidden=false;
+if(resumed)stage('rupload','done','Stored on the SD card');const start=Date.now();let target='';
+while(Date.now()-start<600000){let s;try{s=await rStatus()}catch(e){await sleep(2000);continue}
+const t=s.transfer||{},r=s.remote||{};if(t.version)target=t.version;rShow(s);
+if(t.phase==='sending'){$('rCancel').hidden=false;stage('rsend','active',t.progress<100?t.progress+'% sent':'Remote is checking the firmware...',t.progress)}
+else if(t.phase==='failed'){stage('rsend','failed',t.error+'. The remote is unchanged.');rDone(false,'Remote update failed.');return}
+else if(t.phase==='installed'){$('rCancel').hidden=true;stage('rsend','done','Sent and installed',100);
+const ready=t.installedAgoSec>=5&&r.known&&r.linkActive;
+if(ready&&r.result==='rolled_back'){stage('rrestart','done');stage('rvalidate','failed','Did not pass: '+(r.reason||'not confirmed working')+'. Back on version '+r.version+'.');rDone(false,'Remote update failed. See the message above.');return}
+if(ready&&r.version===target&&r.trialHealthySec>0){stage('rrestart','done','Back with the kiln as version '+r.version);
+const left=r.trialHealthySec-r.trialElapsedSec;stage('rvalidate','active',left>0?'Checking that the new firmware runs and stays connected: about '+left+' s left':'Confirming...',Math.min(100,Math.round(r.trialElapsedSec*100/r.trialHealthySec)))}
+else if(ready&&r.version===target&&r.result==='succeeded'){stage('rrestart','done');stage('rvalidate','done','Passed. Version '+r.version+' is installed on the remote.',100);rDone(true,'Remote update complete.');return}
+else stage('rrestart','active',t.installedAgoSec<5?'The remote is restarting into the new firmware...':'Waiting for the remote to reconnect to the kiln...')}
+else{rDone(false,'');return}
+await sleep(1000)}
+stage('rvalidate','failed','No answer yet. Reload this page in a few minutes to see the result.');rDone(false,'')}
+load();
+</script></body></html>)HTML");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Remote firmware (stored on the SD card, sent to the paired remote over ESP-NOW)
+// ---------------------------------------------------------------------------------------------
+
+void KilnWebServer::sendRemoteFirmwareStatus() {
+    server_.sendHeader("Cache-Control", "no-store");
+    if (remoteFirmware_ == nullptr) {
+        server_.send(200, "application/json", "{\"storage\":false,\"staged\":null,\"remote\":{\"paired\":false},\"transfer\":{\"phase\":\"idle\"},\"blocked\":\"Remote updates need the SD card, which is not available.\"}");
+        return;
+    }
+    server_.send(200, "application/json", remoteFirmware_->statusJson(millis()));
+}
+
+void KilnWebServer::handleRemoteFirmwareUploadChunk() {
+    HTTPUpload& upload = server_.upload();
+    esp_task_wdt_reset(); // the whole upload runs inside one loop() pass
+    switch (upload.status) {
+    case UPLOAD_FILE_START:
+        remoteUploadStarted_ = false;
+        remoteUploadStored_ = false;
+        remoteUploadError_ = "";
+        if (remoteFirmware_ == nullptr || !remoteFirmware_->storageAvailable()) {
+            remoteUploadError_ = "Remote updates need the SD card, which is not available.";
+        } else if (!isAuthorized()) {
+            remoteUploadError_ = "Admin password required.";
+        } else if (remoteFirmware_->beginStage(remoteUploadError_)) {
+            remoteUploadStarted_ = true;
+            UploadGuard::begin(server_.client().fd());
+        }
+        if (!remoteUploadStarted_) {
+            debugLog.print("Remote firmware upload refused: ");
+            debugLog.println(remoteUploadError_);
+            server_.client().stop(); // do not read (and block the control loop for) the rest
+        }
+        break;
+    case UPLOAD_FILE_WRITE:
+        UploadGuard::noteData();
+        if (remoteUploadStarted_ && remoteUploadError_.length() == 0) {
+            remoteFirmware_->writeStage(upload.buf, upload.currentSize, remoteUploadError_);
+        }
+        break;
+    case UPLOAD_FILE_END:
+        if (remoteUploadStarted_ && remoteUploadError_.length() == 0) {
+            remoteUploadStored_ = remoteFirmware_->finishStage(remoteUploadError_);
+        }
+        UploadGuard::end();
+        break;
+    case UPLOAD_FILE_ABORTED:
+        UploadGuard::end();
+        if (remoteFirmware_ != nullptr) {
+            remoteFirmware_->abortStage();
+        }
+        if (remoteUploadError_.length() == 0) {
+            remoteUploadError_ = UploadGuard::stalled() ? "The upload stopped: nothing arrived for 20 seconds." : "The upload was interrupted.";
+        }
+        break;
+    }
+}
+
+void KilnWebServer::handleRemoteFirmwareUploadDone() {
+    UploadGuard::end(); // in case the body ended without END/ABORTED
+    if (!remoteUploadStored_ && remoteFirmware_ != nullptr) {
+        remoteFirmware_->abortStage();
+    }
+    if (remoteUploadStored_) {
+        server_.send(200, "application/json", "{\"ok\":true}");
+    } else {
+        if (remoteUploadError_.length() == 0) {
+            remoteUploadError_ = "No firmware file was received.";
+        }
+        debugLog.print("Remote firmware upload failed: ");
+        debugLog.println(remoteUploadError_);
+        String json = "{\"error\":\"";
+        appendJsonString(json, remoteUploadError_.c_str());
+        json += "\"}";
+        server_.send(400, "application/json", json);
+    }
+    remoteUploadStarted_ = false;
+}
+
+void KilnWebServer::handleRemoteFirmwareSend() {
+    if (!isAuthorized()) {
+        server_.requestAuthentication(BASIC_AUTH, kAdminRealm, "{\"error\":\"Admin password required\"}");
+        return;
+    }
+    String error;
+    if (remoteFirmware_ == nullptr) {
+        error = "Remote updates need the SD card, which is not available.";
+    } else if (remoteFirmware_->startSend(millis(), error)) {
+        server_.send(200, "application/json", "{\"ok\":true}");
+        return;
+    }
+    debugLog.print("Remote firmware send refused: ");
+    debugLog.println(error);
+    String json = "{\"error\":\"";
+    appendJsonString(json, error.c_str());
+    json += "\"}";
+    server_.send(409, "application/json", json);
+}
+
+void KilnWebServer::handleRemoteFirmwareCancel() {
+    if (!isAuthorized()) {
+        server_.requestAuthentication(BASIC_AUTH, kAdminRealm, "{\"error\":\"Admin password required\"}");
+        return;
+    }
+    if (remoteFirmware_ != nullptr) {
+        remoteFirmware_->cancel();
+    }
     server_.send(200, "application/json", "{\"ok\":true}");
 }

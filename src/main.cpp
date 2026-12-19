@@ -5,7 +5,11 @@
 #include "Ct1780ThermocoupleReader.h"
 #include "DebugLog.h"
 #include "EspNowKilnService.h"
+#include "AdminPassword.h"
 #include "FiringLogger.h"
+#include "FirmwareUpdater.h"
+#include "UploadGuard.h"
+#include "RemoteFirmwareUpdater.h"
 #include "KilnController.h"
 #include "KilnWebServer.h"
 #include "PidController.h"
@@ -25,7 +29,6 @@ constexpr uint32_t kSsrWindowMs = 2000;
 // It does not replace an independent hardware over-temperature cutoff.
 constexpr float kMaxKilnTemperatureFahrenheit = 2350.0F;
 // The loop must check in within this time or the chip resets (outputs drop with it).
-constexpr uint32_t kLoopWatchdogTimeoutSeconds = 8;
 
 constexpr uint8_t kSdCsPin = 13;   // Pin labeled 13/D7
 constexpr uint8_t kSdSckPin = 18;  // Pin labeled 18/SCK
@@ -63,6 +66,30 @@ SdCardHeatingProfileRepository sdProfiles(kSdCsPin, kSdSckPin, kSdMisoPin, kSdMo
 KilnWebServer web(kiln, wifi, sdProfiles);
 EspNowKilnService espNowService(kiln, sdProfiles, "Kiln #1 (Studio)");
 FiringLogger firingLogger(kiln);
+FirmwareUpdater firmwareUpdater(kiln);
+RemoteFirmwareUpdater remoteFirmware(espNowService, firmwareUpdater);
+AdminPassword adminPassword;
+
+// USB serial commands (physical access only). "reset-admin-password" clears a forgotten admin password.
+void serviceSerialCommands() {
+    static String line;
+    while (Serial.available() > 0) {
+        const char c = static_cast<char>(Serial.read());
+        if (c == '\r' || c == '\n') {
+            line.trim();
+            if (line == "reset-admin-password") {
+                adminPassword.clear();
+                debugLog.println("Admin password cleared; set a new one on the Firmware page.");
+            } else if (line.length() > 0) {
+                debugLog.print("Unknown serial command: ");
+                debugLog.println(line);
+            }
+            line = "";
+        } else if (line.length() < 64) {
+            line += c;
+        }
+    }
+}
 
 const char* resetReasonName(esp_reset_reason_t reason) {
     switch (reason) {
@@ -113,6 +140,7 @@ void setup() {
 
         sdProfiles.seedDefaultProfileIfEmpty();
         firingLogger.begin(SD, "/firings");
+        remoteFirmware.begin(SD, "/firmware");
     } else {
         debugLog.println("WARNING: SD Card failed to mount! Check wiring and card insertion.");
     }
@@ -145,7 +173,11 @@ void setup() {
     }
 
     espNowService.begin();
+    firmwareUpdater.begin();
+    adminPassword.begin();
     web.setEspNowService(&espNowService);
+    web.setFirmwareUpdater(&firmwareUpdater, &adminPassword);
+    web.setRemoteFirmwareUpdater(&remoteFirmware);
     web.setFiringLogger(&firingLogger);
     web.begin();
 
@@ -162,6 +194,9 @@ void loop() {
     espNowService.update(now);
     firingLogger.update(now);
     web.handleClient();
+    firmwareUpdater.update(now, wifi.state() == WiFiProvisioningManager::State::Connected);
+    remoteFirmware.update(now);
+    serviceSerialCommands();
     debugLog.update(now);
     esp_task_wdt_reset();
     delay(10);
