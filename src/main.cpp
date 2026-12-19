@@ -91,7 +91,8 @@ size_t selectedKilnIndex = 0;
 uint32_t lastPingMs = 0;
 uint32_t lastTelemetryUiUpdateMs = 0;
 uint8_t currentChannel = 1;
-uint8_t manualPowerSelection = 50;
+uint8_t manualPowerSelection = 50;   // Power MANUAL turns on with; the -10/-1/+1/+10 keys change it
+bool detailNeedsRefresh = false;     // Set by touch handlers to redraw the detail cards on the next UI tick
 uint16_t txSequenceNumber = 0;
 
 constexpr uint32_t kPairRetryMs = 2000;
@@ -184,6 +185,20 @@ bool ensurePeer(const uint8_t* peerMac) {
     return esp_now_add_peer(&peerInfo) == ESP_OK;
 }
 
+// Unicast delivery results from the radio (MAC-level ack from the peer), for the status line.
+volatile uint32_t txDelivered = 0;
+volatile uint32_t txUndelivered = 0;
+void onDataSent(const uint8_t* mac, esp_now_send_status_t status) {
+    if (mac != nullptr && mac[0] == 0xFF && mac[1] == 0xFF) {
+        return; // broadcasts are never acknowledged
+    }
+    if (status == ESP_NOW_SEND_SUCCESS) {
+        ++txDelivered;
+    } else {
+        ++txUndelivered;
+    }
+}
+
 void sendRemotePacket(const uint8_t* destMac, EspNowMessageType msgType, const void* payload, uint16_t payloadLen) {
     if (!ensurePeer(destMac)) {
         return;
@@ -207,7 +222,15 @@ void sendRemotePacket(const uint8_t* destMac, EspNowMessageType msgType, const v
         memcpy(buffer + sizeof(EspNowPacketHeader), payload, payloadLen);
     }
 
-    esp_now_send(destMac, buffer, sizeof(EspNowPacketHeader) + payloadLen);
+    const esp_err_t result = esp_now_send(destMac, buffer, sizeof(EspNowPacketHeader) + payloadLen);
+    if (result != ESP_OK) {
+        static uint32_t lastErrorLogMs = 0;
+        if (millis() - lastErrorLogMs >= 5000) { // rate-limited: heartbeats go out every second
+            lastErrorLogMs = millis();
+            Serial.printf("[TX] esp_now_send(type %u) failed: %s (0x%x)\n", static_cast<unsigned>(msgType), esp_err_to_name(result),
+                static_cast<unsigned>(result));
+        }
+    }
 }
 
 void sendDiscoveryPing() {
@@ -271,6 +294,17 @@ size_t findOrClaimKilnSlotLocked(const uint8_t* mac, bool& isNew) {
     return kMaxKilns;
 }
 
+// Channel a kiln says it is on, set from the receive callback and applied on the main loop.
+// A remote close to a kiln can hear it several channels away (adjacent-channel leakage) and stop
+// hopping there; the kiln then misses most of what the remote sends. Kilns report their real channel.
+volatile uint8_t reportedKilnChannel = 0;
+
+void noteKilnChannel(uint8_t channel) {
+    if (channel >= 1 && channel <= 13) {
+        reportedKilnChannel = channel;
+    }
+}
+
 // ESP-NOW Receive Callback (runs on the Wi-Fi task; keep it short)
 void onDataRecv(const uint8_t* senderMac, const uint8_t* data, int dataLen) {
     if (dataLen < static_cast<int>(sizeof(EspNowPacketHeader))) {
@@ -292,9 +326,11 @@ void onDataRecv(const uint8_t* senderMac, const uint8_t* data, int dataLen) {
     size_t slot = kMaxKilns;
 
     if (header->msgType == EspNowMessageType::DiscoveryPong) {
-        if (payloadLen >= sizeof(EspNowDiscoveryPongPayload)) {
-            EspNowDiscoveryPongPayload pong;
-            memcpy(&pong, payloadPtr, sizeof(pong));
+        if (payloadLen >= offsetof(EspNowDiscoveryPongPayload, wifiChannel)) {
+            EspNowDiscoveryPongPayload pong = {};
+            memcpy(&pong, payloadPtr, payloadLen < sizeof(pong) ? payloadLen : sizeof(pong));
+            pong.kilnName[sizeof(pong.kilnName) - 1] = '\0';
+            noteKilnChannel(pong.wifiChannel);
             portENTER_CRITICAL(&kilnsMux);
             slot = findOrClaimKilnSlotLocked(senderMac, isNew);
             if (slot < kMaxKilns) {
@@ -314,6 +350,7 @@ void onDataRecv(const uint8_t* senderMac, const uint8_t* data, int dataLen) {
             telem.activeProfileId[sizeof(telem.activeProfileId) - 1] = '\0';
             telem.activeProfileName[sizeof(telem.activeProfileName) - 1] = '\0';
             telem.activeSegmentName[sizeof(telem.activeSegmentName) - 1] = '\0';
+            noteKilnChannel(telem.wifiChannel); // 0 (absent) from older kilns
 
             portENTER_CRITICAL(&kilnsMux);
             slot = findOrClaimKilnSlotLocked(senderMac, isNew);
@@ -614,6 +651,89 @@ void updateGridTelemetry(bool forceRedraw = false) {
 // UI RENDERING: FULLSCREEN DETAIL / EXPANDED VIEW
 // -------------------------------------------------------------
 
+// --- Detail view: action buttons and the manual power panel ---
+int lastActionButtonState = -1; // KilnState the bottom buttons were last drawn for; -1 forces a redraw
+
+constexpr int16_t kActionButtonY = 254;
+constexpr int16_t kActionButtonH = 58;
+
+// Draws one button through the off-screen canvas (per-pixel text straight to the panel blanks it).
+void drawActionButton(int16_t x, int16_t w, uint16_t color, const char* label) {
+    GFXcanvas16& c = uiCanvas();
+    if (c.getBuffer() == nullptr) return;
+    c.fillRect(0, 0, w, kActionButtonH, color);
+    c.drawRect(0, 0, w, kActionButtonH, C_TEXT_WHITE);
+    c.setTextWrap(false);
+    c.setTextSize(2);
+    c.setTextColor(C_TEXT_WHITE, color);
+    c.setCursor((w - static_cast<int16_t>(strlen(label)) * 12) / 2, 20);
+    c.print(label);
+    screen.pushCanvas(x, kActionButtonY, c, w, kActionButtonH);
+}
+
+void drawActionButtons(KilnState state) {
+    drawActionButton(10, 105, C_GREEN_BTN, "START");
+    drawActionButton(125, 105, 0x032E, state == KilnState::Paused ? "RESUME" : "PAUSE");
+    drawActionButton(240, 105, C_RED_BTN, "STOP");
+    drawActionButton(355, 115, 0x8280, state == KilnState::Manual ? "MAN OFF" : "MANUAL");
+}
+
+// Manual power panel: replaces the schedule card when no profile is in progress.
+constexpr int16_t kRightCardX = 240;
+constexpr int16_t kRightCardY = 42;
+constexpr int16_t kStepKeyY = 112; // card coordinates
+constexpr int16_t kStepKeySize = 48;
+const int16_t kStepKeyX[4] = {10, 64, 118, 172};
+const int8_t kStepKeyDelta[4] = {-10, -1, 1, 10};
+const char* const kStepKeyLabel[4] = {"-10", "-1", "+1", "+10"};
+
+bool manualPanelShown(const DiscoveredKiln& k) {
+    if (!k.active) return false;
+    const KilnState s = k.telemetry.kilnState;
+    return s == KilnState::Manual || s == KilnState::Idle || s == KilnState::Stopped;
+}
+
+void drawManualPanel(GFXcanvas16& card, const DiscoveredKiln& k) {
+    const bool on = k.telemetry.kilnState == KilnState::Manual;
+    card.setTextSize(2);
+    card.setCursor(10, 8);
+    card.setTextColor(C_ORANGE, C_CARD_BG);
+    card.print("MANUAL POWER");
+    card.drawFastHLine(10, 28, 210, C_CARD_BORDER);
+
+    card.setTextSize(5); // y 40..80
+    card.setCursor(10, 40);
+    card.setTextColor(on ? C_ORANGE : C_TEXT_WHITE, C_CARD_BG);
+    card.printf("%u%%", manualPowerSelection);
+
+    card.setTextSize(1);
+    card.setCursor(10, 90);
+    if (on) {
+        card.setTextColor(C_ORANGE, C_CARD_BG);
+        card.printf("ON - kiln output %u%%", k.telemetry.ssrDutyPercent);
+    } else {
+        card.setTextColor(C_TEXT_GRAY, C_CARD_BG);
+        card.print("OFF - press MANUAL to turn on");
+    }
+
+    for (size_t i = 0; i < 4; ++i) {
+        const int16_t x = kStepKeyX[i];
+        card.fillRect(x, kStepKeyY, kStepKeySize, kStepKeySize, C_BLUE);
+        card.drawRect(x, kStepKeyY, kStepKeySize, kStepKeySize, C_TEXT_WHITE);
+        card.setTextSize(2);
+        card.setTextColor(C_TEXT_WHITE, C_BLUE);
+        card.setCursor(x + (kStepKeySize - static_cast<int16_t>(strlen(kStepKeyLabel[i])) * 12) / 2, kStepKeyY + 17);
+        card.print(kStepKeyLabel[i]);
+    }
+
+    card.setTextSize(1);
+    card.setCursor(10, 172);
+    card.setTextColor(C_TEXT_MUTED, C_CARD_BG);
+    card.print(on ? "Changes apply immediately." : "Sets the power MANUAL uses.");
+    card.setCursor(10, 186);
+    card.print("Keeps running without the remote.");
+}
+
 void drawDetailStaticFrame() {
     screen.fillScreen(C_BG);
 
@@ -654,38 +774,9 @@ void drawDetailStaticFrame() {
 
     // 2-3. The two cards (x: 10..230 and 240..470, y: 42..245) are drawn by updateDetailTelemetry.
 
-    // 4. Bottom Control Bar Buttons (y: 254..312)
-    // [ START ] Button (Green)
-    screen.fillRect(10, 254, 105, 58, C_GREEN_BTN);
-    screen.drawRect(10, 254, 105, 58, C_TEXT_WHITE);
-    screen.setTextSize(2);
-    screen.setCursor(32, 274);
-    screen.setTextColor(C_TEXT_WHITE, C_GREEN_BTN);
-    screen.print("START");
-
-    // [ PAUSE ] Button (Cyan)
-    screen.fillRect(125, 254, 105, 58, 0x032E);
-    screen.drawRect(125, 254, 105, 58, C_TEXT_WHITE);
-    screen.setTextSize(2);
-    screen.setCursor(145, 274);
-    screen.setTextColor(C_TEXT_WHITE, 0x032E);
-    screen.print("PAUSE");
-
-    // [ STOP ] Button (Red)
-    screen.fillRect(240, 254, 105, 58, C_RED_BTN);
-    screen.drawRect(240, 254, 105, 58, C_TEXT_WHITE);
-    screen.setTextSize(2);
-    screen.setCursor(266, 274);
-    screen.setTextColor(C_TEXT_WHITE, C_RED_BTN);
-    screen.print("STOP");
-
-    // [ MANUAL ] Button (Orange)
-    screen.fillRect(355, 254, 115, 58, 0x8280);
-    screen.drawRect(355, 254, 115, 58, C_TEXT_WHITE);
-    screen.setTextSize(2);
-    screen.setCursor(375, 274);
-    screen.setTextColor(C_TEXT_WHITE, 0x8280);
-    screen.print("MANUAL");
+    // 4. The bottom action buttons (y 254..312) are drawn by updateDetailTelemetry, since their labels
+    //    follow the kiln's state (PAUSE/RESUME, MANUAL/MAN OFF).
+    lastActionButtonState = -1;
 }
 
 void updateDetailTelemetry(bool forceRedraw = false) {
@@ -777,9 +868,12 @@ void updateDetailTelemetry(bool forceRedraw = false) {
     }
     screen.pushCanvas(10, 42, card, 220, 203);
 
-    // --- Right card: schedule progress (screen x 240..470, y 42..245) ---
+    // --- Right card: manual power, or schedule progress (screen x 240..470, y 42..245) ---
     card.fillScreen(C_CARD_BG);
     card.drawRect(0, 0, 230, 203, C_CARD_BORDER);
+    if (manualPanelShown(k)) {
+        drawManualPanel(card, k);
+    } else {
     card.setTextSize(2);
     card.setCursor(10, 8);
     card.setTextColor(C_CYAN, C_CARD_BG);
@@ -853,7 +947,15 @@ void updateDetailTelemetry(bool forceRedraw = false) {
         card.setTextColor(C_TEXT_MUTED, C_CARD_BG);
         card.print(stepElapsedStr);
     }
-    screen.pushCanvas(240, 42, card, 230, 203);
+    } // schedule progress
+    screen.pushCanvas(kRightCardX, kRightCardY, card, 230, 203);
+
+    // Bottom buttons, when their labels change (or the frame was just drawn).
+    const int buttonState = k.active ? static_cast<int>(k.telemetry.kilnState) : -2;
+    if (buttonState != lastActionButtonState) {
+        lastActionButtonState = buttonState;
+        drawActionButtons(k.active ? k.telemetry.kilnState : KilnState::Idle);
+    }
 }
 
 // -------------------------------------------------------------
@@ -906,7 +1008,26 @@ void handleTouchEvents(const TouchPoint& pt) {
             return;
         }
 
-        // 3. Bottom Action Buttons (y: 254..312)
+        // 3. Manual power keys (right card, when shown)
+        if (manualPanelShown(kilns[selectedKilnIndex])) {
+            const int16_t keyTop = kRightCardY + kStepKeyY;
+            for (size_t i = 0; i < 4; ++i) {
+                const int16_t keyLeft = kRightCardX + kStepKeyX[i];
+                if (pt.x >= keyLeft && pt.x <= keyLeft + kStepKeySize && pt.y >= keyTop && pt.y <= keyTop + kStepKeySize) {
+                    int power = static_cast<int>(manualPowerSelection) + kStepKeyDelta[i];
+                    power = power < 1 ? 1 : (power > 100 ? 100 : power); // MAN OFF turns it off
+                    manualPowerSelection = static_cast<uint8_t>(power);
+                    Serial.printf(">>> [TOUCH] Manual power selection %u%% <<<\n", manualPowerSelection);
+                    if (kilns[selectedKilnIndex].telemetry.kilnState == KilnState::Manual) {
+                        sendKilnCommand(RemoteCommand::SetManualPower, manualPowerSelection);
+                    }
+                    detailNeedsRefresh = true;
+                    return;
+                }
+            }
+        }
+
+        // 4. Bottom Action Buttons (y: 254..312)
         // [ START ] (x: 10..115)
         if (pt.x >= 10 && pt.x <= 115 && pt.y >= 254 && pt.y <= 312) {
             Serial.println(">>> [TOUCH] START PROFILE COMMAND <<<");
@@ -939,7 +1060,7 @@ void handleTouchEvents(const TouchPoint& pt) {
                 Serial.println(">>> [TOUCH] MANUAL OFF COMMAND <<<");
                 sendKilnCommand(RemoteCommand::SetManualPower, 0);
             } else {
-                Serial.println(">>> [TOUCH] MANUAL 50% POWER COMMAND <<<");
+                Serial.printf(">>> [TOUCH] MANUAL %u%% POWER COMMAND <<<\n", manualPowerSelection);
                 sendKilnCommand(RemoteCommand::SetManualPower, manualPowerSelection);
             }
             return;
@@ -1017,6 +1138,7 @@ void setup() {
 
     if (esp_now_init() == ESP_OK) {
         esp_now_register_recv_cb(onDataRecv);
+        esp_now_register_send_cb(onDataSent);
         ensurePeer(kBroadcastMac);
         Serial.println("ESP-NOW Transceiver Ready.");
     } else {
@@ -1052,12 +1174,26 @@ void loop() {
     }
 
     if (!anyKilnActive) {
+        reportedKilnChannel = 0; // searching again: forget the last kiln's channel
         if (now - lastPingMs >= 400) {
             lastPingMs = now;
             currentChannel = (currentChannel % 11) + 1;
             esp_wifi_set_channel(currentChannel, WIFI_SECOND_CHAN_NONE);
             sendDiscoveryPing();
         }
+    }
+
+    // Tune to the channel the kiln reports, if we stopped hopping on a neighbouring one.
+    const uint8_t kilnChannel = reportedKilnChannel;
+    if (kilnChannel != 0 && kilnChannel != currentChannel) {
+        Serial.printf("[CHAN] Kiln reports Wi-Fi channel %u; moving from channel %u\n", kilnChannel, currentChannel);
+        currentChannel = kilnChannel;
+        esp_wifi_set_channel(currentChannel, WIFI_SECOND_CHAN_NONE);
+        portENTER_CRITICAL(&kilnsMux);
+        for (size_t i = 0; i < kMaxKilns; ++i) {
+            if (kilns[i].active) kilns[i].channel = currentChannel;
+        }
+        portEXIT_CRITICAL(&kilnsMux);
     }
 
     serviceKilnLinks(now);
@@ -1080,15 +1216,21 @@ void loop() {
         if (currentView == ViewMode::Grid) {
             updateGridTelemetry(false);
         } else if (currentView == ViewMode::Detail) {
-            updateDetailTelemetry(false);
+            updateDetailTelemetry(detailNeedsRefresh);
+            detailNeedsRefresh = false;
         }
     }
 
     static uint32_t lastHeartbeatMs = 0;
     if (now - lastHeartbeatMs >= 5000) {
         lastHeartbeatMs = now;
-        Serial.printf("[REMOTE HEARTBEAT] Uptime: %lu s | View: %s | Active Kilns: %d\n",
-            now / 1000, currentView == ViewMode::Grid ? "Grid" : "Detail", anyKilnActive ? 1 : 0);
+        int pairedKilns = 0;
+        for (size_t i = 0; i < kMaxKilns; ++i) {
+            if (kilns[i].active && kilns[i].paired) ++pairedKilns;
+        }
+        Serial.printf("[REMOTE HEARTBEAT] Uptime: %lu s | View: %s | Active Kilns: %d | Paired: %d | Ch %u | Delivered %lu, undelivered %lu\n",
+            now / 1000, currentView == ViewMode::Grid ? "Grid" : "Detail", anyKilnActive ? 1 : 0, pairedKilns, currentChannel,
+            static_cast<unsigned long>(txDelivered), static_cast<unsigned long>(txUndelivered));
     }
 
     delay(10);
