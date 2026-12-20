@@ -2,13 +2,12 @@
 #include "KilnController.h"
 #include "DebugLog.h"
 
-KilnController::KilnController(IThermocoupleReader& reader, TimeProportionalSsr& coilOne, TimeProportionalSsr& coilTwo, SafetyMonitor& safety,
+KilnController::KilnController(IThermocoupleReader& reader, TimeProportionalSsr& heater, SafetyMonitor& safety,
                                const PidConfig& pidConfig, ControlSensorPolicy controlPolicy)
-    : reader_(reader), coils_{&coilOne, &coilTwo}, safety_(safety), pid_(pidConfig), controlPolicy_(controlPolicy) {}
+    : reader_(reader), heater_(heater), safety_(safety), pid_(pidConfig), controlPolicy_(controlPolicy) {}
 
 void KilnController::begin() {
-    coils_[0]->begin();
-    coils_[1]->begin();
+    heater_.begin();
     for (auto& sample : samples_) {
         sample = {};
     }
@@ -98,8 +97,7 @@ void KilnController::update(uint32_t nowMs) {
         pid_.reset(); // Manual mode: start fresh when regulation resumes
     }
     applyOutputs();
-    coils_[0]->update(nowMs);
-    coils_[1]->update(nowMs);
+    heater_.update(nowMs);
 }
 
 void KilnController::setMode(Mode mode) {
@@ -122,8 +120,7 @@ bool KilnController::setTargetFahrenheit(float target) {
     return true;
 }
 
-bool KilnController::setManualCoil(size_t coil, bool enabled, float powerPercent, ControlSource source) {
-    if (coil >= 2) return false;
+bool KilnController::setManualPower(bool enabled, float powerPercent, ControlSource source) {
     const float power = constrain(powerPercent, 0.0F, 100.0F);
     if (enabled && power > 0.0F && !safety_.heatingPermitted()) {
         manualEnabled_ = false;
@@ -171,10 +168,8 @@ void KilnController::stop() {
     profileExecutor_.stop();
     manualEnabled_ = false;
     manualPower_ = 0.0F;
-    coils_[0]->setPowerPercent(0.0F);
-    coils_[1]->setPowerPercent(0.0F);
-    coils_[0]->forceOff();
-    coils_[1]->forceOff();
+    heater_.setPowerPercent(0.0F);
+    heater_.forceOff();
     appliedPowerPercent_ = 0.0F;
     pid_.reset();
 }
@@ -208,10 +203,8 @@ void KilnController::handleNewFaults(uint32_t newFaults) {
     profileExecutor_.stop();
     manualEnabled_ = false;
     manualPower_ = 0.0F;
-    coils_[0]->setPowerPercent(0.0F);
-    coils_[1]->setPowerPercent(0.0F);
-    coils_[0]->forceOff();
-    coils_[1]->forceOff();
+    heater_.setPowerPercent(0.0F);
+    heater_.forceOff();
     appliedPowerPercent_ = 0.0F;
     pid_.reset();
 }
@@ -230,7 +223,7 @@ HeatingProfileRunState KilnController::profileState() const { return profileExec
 const HeatingProfileExecutor& KilnController::profileExecutor() const { return profileExecutor_; }
 size_t KilnController::sensorCount() const { return reader_.count(); }
 const TemperatureSample& KilnController::sample(size_t index) const { return samples_[index]; }
-const TimeProportionalSsr& KilnController::coil(size_t index) const { return *coils_[index]; }
+const TimeProportionalSsr& KilnController::heater() const { return heater_; }
 
 void KilnController::applyAutomaticControl(uint32_t nowMs) {
     applyTargetControl(targetFahrenheit_, nowMs);
@@ -262,8 +255,6 @@ void KilnController::stopTargetControl() {
 void KilnController::applyOutputs() {
     // Single gate for every mode: no output unless safety permits heating right now.
     const float power = (manualEnabled_ && safety_.heatingPermitted()) ? manualPower_ : 0.0F;
-    for (size_t index = 0; index < 2; ++index) {
-        coils_[index]->setPowerPercent(power);
-    }
+    heater_.setPowerPercent(power);
     appliedPowerPercent_ = power;
 }

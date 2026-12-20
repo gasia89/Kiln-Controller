@@ -12,9 +12,27 @@ constexpr char kHostName[] = "kilnmanager";
 constexpr char kSsidKey[] = "ssid";
 constexpr char kPasswordKey[] = "password";
 constexpr char kOfflineKey[] = "offline";
+
+// The radio's reason for the last station disconnect (set from the Wi-Fi event task), for the log.
+volatile uint8_t lastDisconnectReason = 0;
+
+void logDisconnectReason() {
+    const uint8_t reason = lastDisconnectReason;
+    if (reason == 0) {
+        debugLog.println("no reason reported");
+        return;
+    }
+    debugLog.print(WiFi.disconnectReasonName(static_cast<wifi_err_reason_t>(reason)));
+    debugLog.print(" (reason ");
+    debugLog.print(String(reason));
+    debugLog.println(")");
+}
 }
 
 void WiFiProvisioningManager::begin() {
+    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
+        lastDisconnectReason = info.wifi_sta_disconnected.reason;
+    }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     const String suffix = chipSuffix();
     setupSsid_ = "KilnManager-" + suffix;
     setupPassword_ = "KilnSetup-" + suffix;
@@ -55,10 +73,15 @@ void WiFiProvisioningManager::update() {
             state_ = State::Connected;
             stateChangedAtMs_ = now;
             debugLog.print("Kiln Manager connected. Station IP: ");
-            debugLog.println(WiFi.localIP().toString());
+            debugLog.print(WiFi.localIP().toString());
+            debugLog.print(", signal ");
+            debugLog.print(String(WiFi.RSSI()));
+            debugLog.println(" dBm");
             return;
         }
         if (now - stateChangedAtMs_ >= kConnectionTimeoutMs) {
+            debugLog.print("Kiln Manager could not join Wi-Fi: ");
+            logDisconnectReason();
             if (retryingFromRecovery_) {
                 // Still unreachable: stop trying, but keep the kiln's own network up for whoever is using it.
                 WiFi.disconnect(false, false);
@@ -101,6 +124,8 @@ void WiFiProvisioningManager::update() {
             setupApDisableAtMs_ = 0;
         }
         if (reconnectAtMs_ == 0) {
+            debugLog.print("Kiln Manager lost Wi-Fi, reconnecting in 30 s: ");
+            logDisconnectReason();
             reconnectAtMs_ = now + kReconnectIntervalMs;
         } else if (static_cast<int32_t>(now - reconnectAtMs_) >= 0) {
             reconnectAtMs_ = 0;
@@ -221,12 +246,18 @@ String WiFiProvisioningManager::ipAddress() const {
     return isSetupMode() ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
 }
 
+int WiFiProvisioningManager::signalDbm() const {
+    return state_ == State::Connected && WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
+}
+
 String WiFiProvisioningManager::setupSsid() const { return setupSsid_; }
 String WiFiProvisioningManager::setupPassword() const { return setupPassword_; }
 
 void WiFiProvisioningManager::startAccessPoint(State state) {
     MDNS.end();
-    WiFi.disconnect(true, true);
+    // Disconnect but keep the radio on: turning Wi-Fi off makes the core deinitialise it, which also
+    // tears down ESP-NOW, and nothing would start it again.
+    WiFi.disconnect(false, true);
     // AP+station rather than AP only: ESP-NOW peers use the station interface, so the remote keeps
     // working while the kiln runs its own network.
     WiFi.mode(WIFI_AP_STA);
@@ -247,6 +278,7 @@ void WiFiProvisioningManager::startStationConnection() {
         WiFi.mode(WIFI_STA);
     }
     WiFi.setHostname("kilnmanager");
+    lastDisconnectReason = 0;
     WiFi.begin(stationSsid_.c_str(), stationPassword_.c_str());
     state_ = State::Connecting;
     stateChangedAtMs_ = millis();

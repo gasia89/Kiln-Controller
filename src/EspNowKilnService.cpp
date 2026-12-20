@@ -442,7 +442,7 @@ void EspNowKilnService::handleCommandAction(const uint8_t* senderMac, const EspN
             if (kiln_.mode() != KilnController::Mode::Manual) {
                 kiln_.setMode(KilnController::Mode::Manual);
             }
-            if (!kiln_.setManualCoil(0, power > 0, static_cast<float>(power), KilnController::ControlSource::Remote)) {
+            if (!kiln_.setManualPower(power > 0, static_cast<float>(power), KilnController::ControlSource::Remote)) {
                 sendFailedAck(ack, CommandError::SafetyInhibited);
             }
             break;

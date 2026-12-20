@@ -168,7 +168,7 @@ input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right
 .step-table{width:100%;border-collapse:collapse;margin-top:.8rem;font-size:.88rem}.step-table th,.step-table td{padding:.45rem .6rem;text-align:left;border-bottom:1px solid var(--border)}.step-table th{color:var(--muted);font-weight:600}
 .segment{border:1px solid var(--border);margin:.6rem 0;background:var(--surface);border-radius:6px}.segment-header{display:flex;justify-content:space-between;align-items:center;padding:.6rem;cursor:grab}.segment-body{padding:0 .6rem .6rem}.segment-remove{font-size:1.3rem;font-weight:700;cursor:pointer;line-height:1;padding:0 .2rem;color:var(--muted);transition:color .2s}.segment-remove:hover{color:#a92323}
 </style></head><body><main><header class="app-header"><h1>Kiln Manager</h1><button class="menu-button" aria-label="Open menu" onclick="toggleMenu(true)">&#9776;</button></header><div id="clockBanner" class="clock-banner" hidden>The kiln's clock is not set. <button onclick="useDeviceTime()">Use this device's time</button></div>
-<div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleMenu(false)"></div><aside id="drawer" class="drawer" aria-label="Main menu"><h2>Menu</h2><button class="drawer-entry" onclick="showSettings()">Settings</button><section id="settings" class="settings"><h3>Settings</h3><div class="setting-row"><span>Light/Dark Mode</span><label class="switch"><input id="darkMode" type="checkbox" onchange="setTheme(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>Debug mode (this kiln)</span><label class="switch"><input id="debugToggle" type="checkbox" onchange="setDebugMode(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>SD Card</span><span id="sdStatus">Checking...</span></div><div class="setting-row"><span>Clock</span><span><span id="clockText">Checking...</span> <button id="clockButton" onclick="useDeviceTime()" hidden>Use this device's time</button></span></div><div class="setting-row"><span>Time zone</span><select id="zoneSelect" onchange="changeZone(this.value)"></select></div><div class="setting-row" id="wifiRow" hidden><span>Wi-Fi</span><a href="/setup">Set up Wi-Fi</a></div><div class="setting-row"><span>Firmware</span><span><span id="fwVersion"></span> <a href="/firmware">Update</a></span></div><h3>Firing logs</h3><div id="firingLogs" class="firing-logs">Open Settings to load.</div><label for="units">Units<select id="units" onchange="setUnits(this.value)"><option value="celsius">Celsius</option><option value="fahrenheit">Fahrenheit</option></select></label></section></aside>
+<div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleMenu(false)"></div><aside id="drawer" class="drawer" aria-label="Main menu"><h2>Menu</h2><button class="drawer-entry" onclick="showSettings()">Settings</button><section id="settings" class="settings"><h3>Settings</h3><div class="setting-row"><span>Light/Dark Mode</span><label class="switch"><input id="darkMode" type="checkbox" onchange="setTheme(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>Debug mode (this kiln)</span><label class="switch"><input id="debugToggle" type="checkbox" onchange="setDebugMode(this.checked)"><span class="slider"></span></label></div><div class="setting-row"><span>SD Card</span><span id="sdStatus">Checking...</span></div><div class="setting-row" id="signalRow" hidden><span>Wi-Fi signal</span><span id="signalText"></span></div><div class="setting-row"><span>Clock</span><span><span id="clockText">Checking...</span> <button id="clockButton" onclick="useDeviceTime()" hidden>Use this device's time</button></span></div><div class="setting-row"><span>Time zone</span><select id="zoneSelect" onchange="changeZone(this.value)"></select></div><div class="setting-row" id="wifiRow" hidden><span>Wi-Fi</span><a href="/setup">Set up Wi-Fi</a></div><div class="setting-row"><span>Firmware</span><span><span id="fwVersion"></span> <a href="/firmware">Update</a></span></div><h3>Firing logs</h3><div id="firingLogs" class="firing-logs">Open Settings to load.</div><label for="units">Units<select id="units" onchange="setUnits(this.value)"><option value="celsius">Celsius</option><option value="fahrenheit">Fahrenheit</option></select></label></section></aside>
 
 <div id="faultBanner" class="fault-banner"><strong>SAFETY FAULT &mdash; heating disabled.</strong> <span id="faultText"></span><div style="margin-top:.5rem"><button onclick="clearFaults()">Clear faults</button> <span id="faultMsg"></span></div></div>
 <div id="inhibitBanner" class="inhibit-banner">Heating inhibited: not all thermocouples are reading.</div>
@@ -223,9 +223,9 @@ input,select{width:100%;box-sizing:border-box}button{cursor:pointer;margin-right
   <label>Mode<select id="mode"><option value="manual">Manual Mode</option><option value="automatic">Automatic Target</option></select></label>
   <label id="targetLabel">Target Celsius<input id="target" type="number" min="0" step="1" value="0"></label>
   <button onclick="setMode()">Set mode</button><button onclick="setTarget()">Set target</button>
-  <h3 style="margin-top:1.5rem">Paired Heater SSRs</h3>
-  <label>Shared power %<input id="p1" type="range" min="0" max="100" value="0" oninput="v1.textContent=this.value"></label><span id="v1">0</span>%
-  <button onclick="setCoil(1,true)">Enable both SSRs</button><button onclick="setCoil(1,false)">Disable both SSRs</button>
+  <h3 style="margin-top:1.5rem">Heater</h3>
+  <label>Power %<input id="p1" type="range" min="0" max="100" value="0" oninput="v1.textContent=this.value"></label><span id="v1">0</span>%
+  <button onclick="setHeater(true)">Heater on</button><button onclick="setHeater(false)">Heater off</button>
   <p style="margin-top:1.2rem"><button class="stop" onclick="fetch('/api/stop',{method:'POST'})">EMERGENCY STOP</button></p>
   <section id="debug-panel" style="margin-top:2rem"><h2>IC serial output</h2><pre id="debug-output">Waiting for serial output...</pre></section>
 </section>
@@ -243,7 +243,7 @@ function updateUnitLabels(){targetLabel.firstChild.nodeValue='Target '+unitName(
 const post=(u)=>fetch(u,{method:'POST'});
 function showSafety(s){const fb=document.getElementById('faultBanner'),ib=document.getElementById('inhibitBanner');const faulted=(s.faults||0)!==0;fb.style.display=faulted?'block':'none';if(faulted)document.getElementById('faultText').textContent=(s.faultNames||[]).join(', ');ib.style.display=(!faulted&&s.heatingPermitted===false)?'block':'none'}
 async function clearFaults(){if(!confirm('Clear safety faults? Only do this after you have inspected the kiln, relays, and thermocouples and found the cause.'))return;const m=document.getElementById('faultMsg');try{const r=await fetch('/api/faults/clear',{method:'POST'});const j=await r.json();m.textContent=r.ok?'Faults cleared':'Not cleared: '+(j.error||'unknown')}catch(e){m.textContent='Request failed'}refresh()} function setMode(){post('/api/mode?mode='+mode.value)}
-function setTarget(){post('/api/target?value='+encodeURIComponent(target.value)+'&unit='+(units==='fahrenheit'?'F':'C'))} function setCoil(c,on){post('/api/coils?coil='+c+'&enabled='+(on?1:0)+'&power='+document.getElementById('p'+c).value)}
+function setTarget(){post('/api/target?value='+encodeURIComponent(target.value)+'&unit='+(units==='fahrenheit'?'F':'C'))} function setHeater(on){post('/api/coils?enabled='+(on?1:0)+'&power='+p1.value)}
 
 function switchTab(tabName){
   currentTab=tabName;
@@ -395,7 +395,8 @@ async function changeZone(z){await sendClock({zone:z,setZone:'always'});refresh(
 function updateClock(s){const c=s.clock;if(!c)return;if(!clockSent&&(!c.set||!c.zone)){clockSent=true;sendClock({epochMs:c.set?undefined:Date.now(),zone:browserZone(),setZone:'ifUnset'}).then(()=>setTimeout(refresh,300))}
 clockBanner.hidden=c.set;clockText.textContent=c.set?c.local+(c.source==='network'?' (internet time)':' (from a browser)'):'Not set';clockButton.hidden=c.source==='network';
 if(!zonesFilled){fillZones(zoneSelect,c.zone||browserZone());zonesFilled=true}else if(c.zone&&zoneSelect.value!==c.zone&&document.activeElement!==zoneSelect)zoneSelect.value=c.zone;
-wifiRow.hidden=!(s.wifiState==='offline'||s.wifiState==='recovery_ap')}
+wifiRow.hidden=!(s.wifiState==='offline'||s.wifiState==='recovery_ap');
+const dbm=s.wifiSignalDbm;signalRow.hidden=!dbm;if(dbm)signalText.textContent=dbm+' dBm ('+(dbm>=-55?'excellent':dbm>=-67?'good':dbm>=-75?'fair':'weak')+')'}
 let debugMode=false; // this kiln's debug mode, from /api/status; the debug panel shows only while it is on
 async function refresh(){try{const s=await (await fetch('/api/status')).json();debugMode=s.debugMode===true;debugToggle.checked=debugMode;updateClock(s);document.getElementById('readings').innerHTML=s.sensors.map((x,i)=>'Sensor '+(i+1)+': '+(x.valid?toDisplay(x.fahrenheit).toFixed(1)+' '+(units==='fahrenheit'?'F':'C'):'<span style="color:#a92323">Invalid ('+(x.fault||'error')+')</span>')).join('<br>')||'No sensors';target.value=toDisplay(s.targetFahrenheit).toFixed(1);mode.value=s.mode;showSafety(s);const fw=document.getElementById('fwVersion');if(fw&&s.firmwareVersion){fw.textContent=s.firmwareVersion+(s.firmwareUpdate==='rolled_back'?' (last update failed)':'');fw.style.color=s.firmwareUpdate==='rolled_back'?'#a92323':''}const sd=document.getElementById('sdStatus');if(sd){if(s.sdMounted){const sz=s.sdSizeMB>1024?(s.sdSizeMB/1024).toFixed(1)+' GB':s.sdSizeMB+' MB';sd.textContent='Detected ('+sz+')';sd.style.color='var(--accent)'}else{sd.textContent='Not detected';sd.style.color='var(--muted)'}}}catch(e){}}
 async function refreshDebugLog(){const dpanel=document.getElementById('debug-panel');if(!debugMode){if(dpanel)dpanel.style.display='none';return}try{const response=await fetch('/api/debug/log');if(!response.ok)return;const dp=document.getElementById('debug-panel');if(dp)dp.style.display='block';const out=document.getElementById('debug-output');out.textContent=await response.text();out.scrollTop=out.scrollHeight}catch(e){}}
@@ -602,7 +603,8 @@ void KilnWebServer::sendStatus() {
                   ",\"profileState\":" + String(static_cast<int>(controller_.profileState())) +
                   ",\"wifiState\":\"" + wifi_.stateName() +
                   "\",\"ip\":\"" + wifi_.ipAddress() +
-                  "\",\"clock\":" + KilnClock::statusJson() +
+                  "\",\"wifiSignalDbm\":" + String(wifi_.signalDbm()) +
+                  ",\"clock\":" + KilnClock::statusJson() +
                   ",\"firmwareVersion\":\"" KILN_FIRMWARE_VERSION
                   "\",\"sdMounted\":" + String(sdMounted ? "true" : "false") +
                   ",\"sdSizeMB\":" + String(sdSizeMB) +
@@ -873,8 +875,7 @@ void KilnWebServer::handleTarget() {
 }
 
 void KilnWebServer::handleCoils() {
-    const size_t coil = server_.arg("coil").toInt() - 1;
-    if (!controller_.setManualCoil(coil, server_.arg("enabled").toInt() != 0, server_.arg("power").toFloat())) {
+    if (!controller_.setManualPower(server_.arg("enabled").toInt() != 0, server_.arg("power").toFloat())) {
         server_.send(409, "application/json", "{\"ok\":false,\"error\":\"heating not permitted (safety fault or thermocouple not ready)\"}");
         return;
     }
@@ -887,7 +888,7 @@ void KilnWebServer::handleStop() {
 }
 
 void KilnWebServer::sendWiFiStatus() {
-    String json = "{\"state\":\"" + String(wifi_.stateName()) + "\",\"ip\":\"" + wifi_.ipAddress() + "\",\"setupSsid\":\"" + wifi_.setupSsid() + "\",\"setupMode\":" + String(wifi_.isSetupMode() ? "true" : "false") + "}";
+    String json = "{\"state\":\"" + String(wifi_.stateName()) + "\",\"ip\":\"" + wifi_.ipAddress() + "\",\"setupSsid\":\"" + wifi_.setupSsid() + "\",\"setupMode\":" + String(wifi_.isSetupMode() ? "true" : "false") + ",\"signalDbm\":" + String(wifi_.signalDbm()) + "}";
     server_.send(200, "application/json", json);
 }
 
