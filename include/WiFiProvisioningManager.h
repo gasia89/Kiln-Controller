@@ -28,6 +28,7 @@ public:
     bool isSetupMode() const;   // the kiln's own network (setup access point) is up
     bool needsSetup() const;    // first start: no Wi-Fi saved and offline not chosen; "/" shows the setup page
     String ipAddress() const;
+    int signalDbm() const;      // station signal strength (RSSI) while connected to Wi-Fi; 0 otherwise
     String setupSsid() const;
     String setupPassword() const;
 

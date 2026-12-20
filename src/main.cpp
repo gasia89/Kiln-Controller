@@ -21,8 +21,7 @@
 
 namespace {
 constexpr uint8_t kThermocoupleDataPin = 14; // Pin labeled 14/D6
-constexpr uint8_t kCoilOnePin = 25;          // Pin labeled 25/D2
-constexpr uint8_t kCoilTwoPin = 26;          // Pin labeled 26/D3
+constexpr uint8_t kHeaterPin = 25;           // Pin labeled 25/D2: drives both phase SSRs' transistor drivers
 constexpr size_t kThermocoupleCount = 1;
 constexpr float kThermocoupleOffsetsFahrenheit[16] = {};
 constexpr uint32_t kSsrWindowMs = 2000;
@@ -39,8 +38,7 @@ constexpr uint8_t kSdMosiPin = 23; // Pin labeled 23/MOSI
 constexpr uint32_t kLogRetentionHours = 48; // Configurable SD log retention history in hours
 
 Ct1780ThermocoupleReader thermocouples(kThermocoupleDataPin, kThermocoupleCount, kThermocoupleOffsetsFahrenheit);
-TimeProportionalSsr coilOne(kCoilOnePin, kSsrWindowMs);
-TimeProportionalSsr coilTwo(kCoilTwoPin, kSsrWindowMs);
+TimeProportionalSsr heater(kHeaterPin, kSsrWindowMs);
 
 SafetyConfig makeSafetyConfig() {
     SafetyConfig config;
@@ -62,7 +60,7 @@ PidConfig makePidConfig() {
 // Regulate on the hottest thermocouple so no measured zone runs above the setpoint.
 constexpr ControlSensorPolicy kControlSensorPolicy = ControlSensorPolicy::Hottest;
 
-KilnController kiln(thermocouples, coilOne, coilTwo, safety, makePidConfig(), kControlSensorPolicy);
+KilnController kiln(thermocouples, heater, safety, makePidConfig(), kControlSensorPolicy);
 WiFiProvisioningManager wifi;
 SdCardHeatingProfileRepository sdProfiles(kSdCsPin, kSdSckPin, kSdMisoPin, kSdMosiPin);
 KilnWebServer web(kiln, wifi, sdProfiles);

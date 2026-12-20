@@ -16,7 +16,9 @@ public:
     // whether or not the remote that started it is still reachable (2026-12-18 decision).
     enum class ControlSource : uint8_t { Local, Remote };
 
-    KilnController(IThermocoupleReader& reader, TimeProportionalSsr& coilOne, TimeProportionalSsr& coilTwo, SafetyMonitor& safety,
+    // One heater output: a single GPIO drives both phase SSRs through their transistor drivers, so the
+    // relays cannot be switched independently.
+    KilnController(IThermocoupleReader& reader, TimeProportionalSsr& heater, SafetyMonitor& safety,
                    const PidConfig& pidConfig = PidConfig(), ControlSensorPolicy controlPolicy = ControlSensorPolicy::Hottest);
 
     void begin();
@@ -26,7 +28,7 @@ public:
     bool setTargetFahrenheit(float target);
     // Returns false if heating was requested while safety does not permit it.
     // Turning the output off is always accepted.
-    bool setManualCoil(size_t coil, bool enabled, float powerPercent, ControlSource source = ControlSource::Local);
+    bool setManualPower(bool enabled, float powerPercent, ControlSource source = ControlSource::Local);
     bool startProfile(const HeatingProfile& profile, uint32_t nowMs);
     void pauseProfile(uint32_t nowMs);
     void resumeProfile(uint32_t nowMs);
@@ -38,7 +40,7 @@ public:
     const PidController& pid() const;
     // Temperature being regulated (per the control-sensor policy); false when none is valid.
     bool controlTemperature(float& fahrenheit) const;
-    // Power actually being driven to both SSRs, after the safety gate.
+    // Power actually being driven to the heater output (both SSRs), after the safety gate.
     float outputPercent() const;
     Mode mode() const;
     float targetFahrenheit() const;
@@ -48,7 +50,7 @@ public:
     const HeatingProfileExecutor& profileExecutor() const;
     const TemperatureSample& sample(size_t index) const;
     size_t sensorCount() const;
-    const TimeProportionalSsr& coil(size_t index) const;
+    const TimeProportionalSsr& heater() const;
 
 private:
     void applyAutomaticControl(uint32_t nowMs);
@@ -59,7 +61,7 @@ private:
     void handleNewFaults(uint32_t newFaults);
 
     IThermocoupleReader& reader_;
-    TimeProportionalSsr* coils_[2];
+    TimeProportionalSsr& heater_;
     TemperatureSample samples_[4];
     bool manualEnabled_ = false;
     float manualPower_ = 0.0F;

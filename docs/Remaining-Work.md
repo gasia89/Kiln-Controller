@@ -73,9 +73,9 @@ Still open:
 - [ ] Confirm `kMaxKilnTemperatureFahrenheit` against the kiln's rating (kept at 2350 F for now, decided 2026-12-13).
 - [ ] Bench-test each fault path with the SSR wires disconnected: unplug a thermocouple, lower the max temperature to trip over-temperature, hang the loop to trip the watchdog, then clear.
 - [ ] Tune the stuck-output and ineffective-heating thresholds from real firing data.
-- [ ] Pull-down resistors on GPIO 25/26 so the SSR inputs cannot float during reset.
+- [ ] Build the 2N2222 SSR driver (both relays on GPIO 25) with its 10 kΩ base pull-down so the relays stay off during reset (circuit in the controller spec).
 - [ ] Remote: a Clear Faults button and a fault-name display (telemetry already carries the bits).
-- [ ] Independent hardware over-temperature cutoff, E-stop, door interlock, contactor, and fusing. Software must not be the only protection.
+- [x] Hardware protection decided 2026-12-19: a manual 2-pole UL 489 breaker instead of a contactor, fuses and an independent cutoff. Nothing removes power automatically if a relay fails shorted.
 
 ### D. Wireless profile sync (Remote Phase 4)
 
@@ -138,7 +138,7 @@ Still open:
 
 - [ ] Measure top/bottom calibration offsets against a reference.
 - [ ] SSR: polarity and boot-pulse check, zero-cross versus random-fire, markings and datasheet, heat sink and derating, off-state leakage.
-- [ ] Coil wiring, fusing, contactor, and grounding review.
+- [ ] Coil wiring, 2-pole breaker rating, and grounding review.
 - [ ] Build the harness and test with mains disconnected, then a controlled no-load test.
 - [ ] Test unplugged sensor, over-temperature, restart, E-stop (web and ESP-NOW), and remote-out-of-range during a run and in manual mode.
 - [ ] Multi-kiln (2+) ESP-NOW field test, including range and reconnection.
