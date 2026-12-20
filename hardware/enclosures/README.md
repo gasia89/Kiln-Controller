@@ -8,6 +8,8 @@ Elegoo Saturn 4 Ultra. Every part fits the build plate whole.
 | `controller_box.scad` | `base`, `lid` | FireBeetle 2 ESP32-E on a 50 × 70 mm perfboard, HW-125 microSD, up to two CT1780 boards. Low voltage only: the SSRs, heat sinks and 2-pole breaker go in a separate metal box. |
 | `remote_case.scad` | `front`, `back` | DFR1092 3.5" display, FireBeetle 2 ESP32-E, 955565 LiPo (68 × 56 × 9.75 mm measured). The display screws to four posts on the bezel through its own 2 mm corner holes (M2 × 5 from behind); the posts are 3.75 mm tall, the measured step from the glass to the board. |
 
+`controller_wiring.html` is the controller perfboard's wiring diagram, every wire coloured by what it carries. Open it in a browser.
+
 Export a part (OpenSCAD 2021.01 or later):
 
 ```
