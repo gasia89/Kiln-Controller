@@ -9,9 +9,8 @@
 //
 // Render one part:  openscad -D 'part="front"'  -o front.stl  remote_case.scad
 //                   openscad -D 'part="back"'   -o back.stl   remote_case.scad
-//                   openscad -D 'part="clips"'  -o clips.stl  remote_case.scad
 
-part = "assembly"; // "front", "back", "clips" or "assembly"
+part = "assembly"; // "front", "back" or "assembly"
 
 /* [Case] */
 inner_l = 97;
@@ -26,8 +25,13 @@ disp = [95.0, 54.5, 5.7];
 disp_fit = 0.4;
 active = [73.94, 48.96];
 window_margin = 0.6;     // window is this much larger than the active area on each side
-window_dx = 0;           // measure: active-area centre minus module centre, along x
-window_dy = 0;           // measure: same along y
+window_dx = 0;           // DFRobot drawing: active area within about 0.1 mm of centred
+window_dy = 0;
+// The display's 2 mm holes are on bare board at the ends, beyond the glass: 2.5 mm in from each
+// edge, 90 x 50 mm apart. Posts from the bezel meet the board; M2 x 5 screws go in from behind.
+disp_holes = [for (x = [2.5, 92.5]) for (y = [2.5, 52]) [x, y]];
+glass_to_board = 3.75;   // measured: front of the glass to the front of the board at a hole
+post_d = 4;
 window_chamfer = 1.2;
 
 /* [Battery] 955565 LiPo, measured */
@@ -42,10 +46,8 @@ fb_standoff = 3;
 fb_holes = [[2.3, 57.7], [23.1, 57.7]]; // from the FireBeetle's antenna-end corner; measure
 usb_cut = [12.5, 7.5];
 
-/* [Retaining clips] hold the display into the front */
-clip_t = 1.5;
-clip_pos = [[12, 2], [12, 66], [85, 2], [85, 66]];
-clip_boss_d = 4;
+/* [Behind the display] */
+head_gap = 1.5;          // room for the display screws' heads under the battery
 
 /* [Back cover screws] M2 self-tapping */
 back_boss_d = 5;
@@ -61,7 +63,7 @@ switch_cut = [7, 2.6];
 $fn = 48;
 disp_z0 = front_t;                       // display front glass
 disp_z1 = front_t + disp[2];             // display back
-shell_h = disp_z1 + clip_t + batt[2] + 0.75;
+shell_h = disp_z1 + head_gap + batt[2] + 0.75;
 outer = [inner_l + 2 * wall, inner_w + 2 * wall];
 disp_x = (inner_l - disp[0]) / 2;
 disp_y = (inner_w - disp[1]) / 2;
@@ -81,8 +83,8 @@ module front() {
             // rails that centre the display across the width
             for (y = [disp_y - disp_fit - 1.5, disp_y + disp[1] + disp_fit])
                 translate([10, y, front_t]) cube([inner_l - 20, 1.5, disp[2]]);
-            // clip bosses, level with the display's back
-            for (p = clip_pos) translate([p[0], p[1], front_t]) cylinder(d = clip_boss_d, h = disp[2]);
+            // display posts: from the bezel to the board, at the display's own holes
+            for (h = disp_holes) translate([disp_x + h[0], disp_y + h[1], front_t]) cylinder(d = post_d, h = glass_to_board);
             // back cover bosses, full height
             for (p = back_boss_pos) translate([p[0], p[1], front_t]) cylinder(d = back_boss_d, h = shell_h - front_t);
         }
@@ -94,7 +96,7 @@ module front() {
                 translate([cx, cy, -0.01]) linear_extrude(0.01)
                     square([w + 2 * window_chamfer, d + 2 * window_chamfer], center = true);
             }
-        for (p = clip_pos) translate([p[0], p[1], disp_z1 - 5]) cylinder(d = pilot_d, h = 6);
+        for (h = disp_holes) translate([disp_x + h[0], disp_y + h[1], front_t + 0.3]) cylinder(d = pilot_d, h = glass_to_board);
         for (p = back_boss_pos) translate([p[0], p[1], shell_h - 8]) cylinder(d = pilot_d, h = 9);
         // USB-C through the bottom wall
         translate([fb_x + fb[0] / 2, inner_w - 1, usb_z]) rotate([-90, 0, 0])
@@ -137,27 +139,9 @@ module back() {
     }
 }
 
-module clip() {
-    // a tab from a clip boss over the display's edge
-    difference() {
-        hull() {
-            cylinder(d = clip_boss_d + 1, h = clip_t);
-            translate([-3, 7, 0]) cube([6, 1, clip_t]);
-        }
-        translate([0, 0, -1]) cylinder(d = screw_d, h = clip_t + 2);
-    }
-}
-
-module clips_in_place() {
-    for (p = clip_pos)
-        translate([p[0], p[1], disp_z1]) mirror([0, p[1] > inner_w / 2 ? 1 : 0, 0]) clip();
-}
-
 if (part == "front") front();
 else if (part == "back") translate([0, 0, shell_h + back_t]) rotate([180, 0, 0]) back();
-else if (part == "clips") for (i = [0 : 3]) translate([i * 10, 0, 0]) clip();
 else {
     color("#d8d4c8") front();
-    color("#2F5D8A") clips_in_place();
     color("#bfb8a6", 0.5) translate([0, 0, 10]) back();
 }

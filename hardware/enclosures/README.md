@@ -6,7 +6,7 @@ Elegoo Saturn 4 Ultra. Every part fits the build plate whole.
 | File | Parts | Holds |
 |---|---|---|
 | `controller_box.scad` | `base`, `lid` | FireBeetle 2 ESP32-E on a 50 × 70 mm perfboard, HW-125 microSD, up to two CT1780 boards. Low voltage only: the SSRs, heat sinks and 2-pole breaker go in a separate metal box. |
-| `remote_case.scad` | `front`, `back`, `clips` | DFR1092 3.5" display, FireBeetle 2 ESP32-E, 955565 LiPo (68 × 56 × 9.75 mm measured). |
+| `remote_case.scad` | `front`, `back` | DFR1092 3.5" display, FireBeetle 2 ESP32-E, 955565 LiPo (68 × 56 × 9.75 mm measured). The display screws to four posts on the bezel through its own 2 mm corner holes (M2 × 5 from behind); the posts are 3.75 mm tall, the measured step from the glass to the board. |
 
 Export a part (OpenSCAD 2021.01 or later):
 
@@ -23,8 +23,8 @@ these variables at the top of each file:
 
 - `controller_box.scad`: `board_hole_inset` (perfboard corner holes), `sd_y` and `sd_z` (HW-125 card
   slot), the CT1780 bay (outline of the boards), and the 8.5 mm female header height in `fb_pcb_top_z`.
-- `remote_case.scad`: `window_dx` and `window_dy` (where the display's active area sits on the
-  module; assumed centred), `fb_holes` (FireBeetle mounting holes at its USB-C end).
+- `remote_case.scad`: `fb_holes` (FireBeetle mounting holes at its USB-C end). The display's window
+  and hole positions come from DFRobot's dimension drawing.
 
 ## Mounting the controller box
 
