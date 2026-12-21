@@ -49,11 +49,13 @@ usb_cut = [12.5, 7.5];
 /* [Behind the display] */
 head_gap = 1.5;          // room for the display screws' heads under the battery
 
-/* [Back cover screws] M2 self-tapping */
-back_boss_d = 5;
+/* [Back cover screws] M2.5 x 8 countersunk (90 degree), flush, threading into the bosses */
+back_boss_d = 5.5;
 back_boss_pos = [[36, 2.5], [36, 65.5], [62, 2.5], [62, 65.5]];
-pilot_d = 1.6;
-screw_d = 2.4;
+pilot_d = 1.6;           // M2 screws: display and FireBeetle
+back_pilot = 2.2;        // M2.5 machine screw cutting its own thread in resin
+m25_clear = 2.8;
+csk_d = 5.3;             // head 5.0 (measured) + clearance
 
 /* [Power switch] optional SS12D00 slide switch in the battery's red lead */
 switch_slot = true;
@@ -97,7 +99,7 @@ module front() {
                     square([w + 2 * window_chamfer, d + 2 * window_chamfer], center = true);
             }
         for (h = disp_holes) translate([disp_x + h[0], disp_y + h[1], front_t + 0.3]) cylinder(d = pilot_d, h = glass_to_board);
-        for (p = back_boss_pos) translate([p[0], p[1], shell_h - 8]) cylinder(d = pilot_d, h = 9);
+        for (p = back_boss_pos) translate([p[0], p[1], shell_h - 9]) cylinder(d = back_pilot, h = 10);
         // USB-C through the bottom wall
         translate([fb_x + fb[0] / 2, inner_w - 1, usb_z]) rotate([-90, 0, 0])
             linear_extrude(wall + 2) offset(1.5) square([usb_cut[0] - 3, usb_cut[1] - 3], center = true);
@@ -129,11 +131,13 @@ module back() {
                 translate([batt_x - 0.3, (inner_w - batt[1]) / 2 - 0.3, shell_h - 3])
                     cube([batt[0] + 0.6, batt[1] + 0.6, 4]);
                 translate([batt_x + batt[0] - 1, inner_w / 2 - 6, shell_h - 3]) cube([4, 12, 4]); // lead exit
+                for (p = back_boss_pos) translate([p[0], p[1], shell_h - 3]) cylinder(d = back_boss_d + 1, h = 4);
             }
         }
         for (p = back_boss_pos) {
-            translate([p[0], p[1], shell_h - 1]) cylinder(d = screw_d, h = back_t + 2);
-            translate([p[0], p[1], shell_h + back_t - 1.2]) cylinder(d1 = screw_d, d2 = 4.4, h = 1.21);
+            translate([p[0], p[1], shell_h - 1]) cylinder(d = m25_clear, h = back_t + 2);
+            translate([p[0], p[1], shell_h + back_t - (csk_d - m25_clear) / 2]) cylinder(d1 = m25_clear, d2 = csk_d, h = (csk_d - m25_clear) / 2 + 0.001);
+            translate([p[0], p[1], shell_h + back_t]) cylinder(d = csk_d, h = 1);
         }
         for (h = fb_holes) translate([fb_x + h[0], fb_y + h[1], shell_h - fb_standoff - 1]) cylinder(d = pilot_d, h = fb_standoff);
     }

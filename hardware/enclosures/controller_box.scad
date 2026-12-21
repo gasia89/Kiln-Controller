@@ -26,8 +26,7 @@ board_w = 50;
 board_d = 70;
 board_hole_inset = 2.5;  // measure: corner hole centres from the board edges
 standoff_h = 5;
-standoff_d = 6;
-standoff_pilot = 2.2;    // M2.5 self-tapping screws
+standoff_d = 7;          // M2.5 x 10 + washer from above, nut pressed up from under the floor
 
 /* [FireBeetle 2 ESP32-E] on female headers */
 fb_pcb_top_z = standoff_h + 1.6 + 8.5 + 1.6; // standoff + perfboard + header + FireBeetle PCB
@@ -45,16 +44,20 @@ gland_d = 12.6;
 gland_x = [12, 36.5, 61]; // SSR control cable, thermocouple 1, thermocouple 2
 gland_z = 13;
 
-/* [Lid] M3 screws into nuts trapped in the floor */
+/* [Screws] M2.5 countersunk (90 degree) hex socket screws and M2.5 nuts from the kit */
+m25_clear = 2.8;
+csk_d = 5.3;             // head 5.0 (measured) + clearance
+nut_af = 5.4;            // M2.5 nut 5.0 across flats + clearance
+nut_h = 2.3;             // M2.5 nut 2.0 thick + clearance
+
+/* [Lid] M2.5 x 16 countersunk, flush, into nuts slid into slots in the corner bosses */
 lid_t = 3;
 lip_h = 3;
 lip_t = 1.6;
 fit = 0.3;               // clearance between lip and wall
 boss_d = 7;
 boss_inset = 1.5;        // boss centre from the inner corner
-screw_d = 3.4;
-nut_af = 5.8;            // M3 nut across flats + clearance
-nut_h = 2.6;
+lid_nut_z = 15;          // bottom of the nut slot above the floor; a 16 mm screw ends 2 mm below it
 
 /* [Mounting ears] spaced at least 20 mm off the metal box (antenna) */
 ear_y = [16, 94];
@@ -67,6 +70,12 @@ $fn = 48;
 outer_w = inner_w + 2 * wall;
 outer_d = inner_d + 2 * wall;
 base_h = floor_t + inner_h;
+
+// 90 degree countersink whose rim is at z = top, with headroom above it
+module countersink(top) {
+    translate([0, 0, top - (csk_d - m25_clear) / 2]) cylinder(d1 = m25_clear, d2 = csk_d, h = (csk_d - m25_clear) / 2 + 0.001);
+    translate([0, 0, top]) cylinder(d = csk_d, h = 1);
+}
 
 module rounded_box(w, d, h, r) {
     translate([r, r, 0]) linear_extrude(h) offset(r) square([w - 2 * r, d - 2 * r]);
@@ -102,13 +111,17 @@ module base() {
                             cylinder(d = ear_hole, h = ear_t + 2);
                     }
         }
-        // lid screw holes and nut traps from below
-        for (p = boss_pos) {
-            translate([p[0], p[1], -floor_t - 1]) cylinder(d = screw_d, h = base_h + 2);
-            translate([p[0], p[1], -floor_t - 0.01]) cylinder(d = nut_af / cos(30), h = nut_h, $fn = 6);
+        // lid screw holes, blind, each through a nut slot that opens toward the middle of the box
+        for (p = boss_pos) let(a = atan2(p[1] < inner_d / 2 ? 1 : -1, p[0] < inner_w / 2 ? 1 : -1)) {
+            translate([p[0], p[1], lid_nut_z - 4]) cylinder(d = m25_clear, h = inner_h - lid_nut_z + 5);
+            translate([p[0], p[1], lid_nut_z]) rotate([0, 0, a + 60]) cylinder(d = nut_af / cos(30), h = nut_h, $fn = 6);
+            translate([p[0], p[1], lid_nut_z]) rotate([0, 0, a]) translate([0, -nut_af / 2, 0]) cube([boss_d, nut_af, nut_h]);
         }
-        // standoff pilots
-        for (p = board_holes) translate([p[0], p[1], 1]) cylinder(d = standoff_pilot, h = standoff_h);
+        // perfboard screw holes, nuts pressed up into hex pockets from under the floor
+        for (p = board_holes) {
+            translate([p[0], p[1], -floor_t - 1]) cylinder(d = m25_clear, h = floor_t + standoff_h + 2);
+            translate([p[0], p[1], -floor_t - 0.01]) cylinder(d = nut_af / cos(30), h = floor_t + 1, $fn = 6);
+        }
         // USB-C on the left wall
         translate([-wall - 1, usb_y, usb_z]) rotate([0, 90, 0])
             linear_extrude(wall + 2) offset(1.5) square([usb_cut[1] - 3, usb_cut[0] - 3], center = true);
@@ -135,8 +148,8 @@ module lid() {
             }
         }
         for (p = boss_pos) {
-            translate([p[0], p[1], -1]) cylinder(d = screw_d, h = lid_t + 2);
-            translate([p[0], p[1], lid_t - 1.5]) cylinder(d = 6.5, h = 2);  // cap head counterbore
+            translate([p[0], p[1], -lip_h - 1]) cylinder(d = m25_clear, h = lid_t + lip_h + 2);
+            translate([p[0], p[1], 0]) countersink(lid_t);
         }
     }
 }
