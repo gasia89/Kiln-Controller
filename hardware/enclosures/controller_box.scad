@@ -1,162 +1,207 @@
-// Kiln controller enclosure: low-voltage parts only (FireBeetle 2 ESP32-E on a 50 x 70 mm
-// perfboard, HW-125 microSD reader, up to two CT1780 boards). Relays, heat sinks and the
-// 2-pole breaker live in a separate metal box: never put mains parts in this printed box.
+// Kiln controller enclosure: low-voltage parts only (FireBeetle 2 ESP32-E and the power
+// parts on two 50 x 70 mm perfboards, an HW-125 microSD reader and up to three CT1780 thermocouple boards). Relays, heat
+// sinks, the 5 V supply and the 2-pole breaker live in a separate metal box: never put mains parts in this printed box.
 //
-// Printed in ABS-like resin on an Elegoo Saturn 4 Ultra (both parts fit the plate).
-// Units: mm. Inner origin = inner corner at the USB/SD wall (x = 0) and the top wall (y = 0),
-// floor top at z = 0. Cables leave through the bottom wall (y = inner_d), away from the antenna.
+// Three layers: "back" carries every part and all the wiring, "walls" is a plain ring that lifts off
+// over it, "front" is a flat plate. Four screws from the front hold them together. Taking them out
+// also uncovers the FireBeetle's own USB-C, which has no opening to the outside.
 //
-// Render one part:  openscad -D 'part="base"' -o base.stl controller_box.scad
-//                   openscad -D 'part="lid"'  -o lid.stl  controller_box.scad
+// Units: mm. Seen from the front: x to the right, y up, z toward you. Inner origin = bottom left
+// inner corner, on the back's floor. The FireBeetle's antenna points up (+y).
+//
+// Render one part:  openscad -D 'part="back"' -o back.stl controller_box.scad
 
-part = "assembly"; // "base", "lid" or "assembly"
+part = "assembly"; // "front", "walls", "back" or "assembly"
 
 /* [Box] */
-inner_w = 73;      // x: USB/SD wall to antenna wall
-inner_d = 110;     // y: top wall to gland wall
-inner_h = 26;      // floor top to rim
+inner_w = 153;
+inner_d = 124;
+inner_h = 30;          // the CT1780's screw terminal is the tallest part: 17.5 mm above its board, measured
 wall = 2.5;
-floor_t = 2.5;
-corner_r = 3;
+floor_t = 3;
+front_t = 3;
+corner_r = 5;
 
-/* [Perfboard] 50 x 70 mm, mounted on 4 standoffs */
-board_x = 3.5;           // board's left edge (FireBeetle overhangs 3 mm toward the USB wall)
-board_y = 5;
-board_w = 50;
-board_d = 70;
-board_hole_inset = 2.5;  // measure: corner hole centres from the board edges
-standoff_h = 5;
-standoff_d = 7;          // M2.5 x 10 + washer from above, nut pressed up from under the floor
-
-/* [FireBeetle 2 ESP32-E] on female headers */
-fb_pcb_top_z = standoff_h + 1.6 + 8.5 + 1.6; // standoff + perfboard + header + FireBeetle PCB
-usb_y = board_y + 15.24;                      // centre of the USB-C port
-usb_z = fb_pcb_top_z + 1.6;
-usb_cut = [12.5, 7.5];                        // room for a cable's overmould
-
-/* [HW-125 microSD] card slot at the left wall */
-sd_y = board_y + 43;     // measure: centre of the card slot
-sd_z = 12;               // measure: card slot height above the floor
-sd_cut = [16, 5];
-
-/* [Cable glands] PG7, 12.5 mm thread */
-gland_d = 12.6;
-gland_x = [12, 36.5, 61]; // SSR control cable, thermocouple 1, thermocouple 2
-gland_z = 13;
-
-/* [Screws] M2.5 countersunk (90 degree) hex socket screws and M2.5 nuts from the kit */
-m25_clear = 2.8;
-csk_d = 5.3;             // head 5.0 (measured) + clearance
-nut_af = 5.4;            // M2.5 nut 5.0 across flats + clearance
-nut_h = 2.3;             // M2.5 nut 2.0 thick + clearance
-
-/* [Lid] M2.5 x 16 countersunk, flush, into nuts slid into slots in the corner bosses */
-lid_t = 3;
+/* [Seams] locating lips on the back and front, inside the walls */
+fit = 0.8;             // clearance between lip and wall, each side; 0.3 was very tight on a print
 lip_h = 3;
 lip_t = 1.6;
-fit = 0.3;               // clearance between lip and wall
-boss_d = 7;
-boss_inset = 1.5;        // boss centre from the inner corner
-lid_nut_z = 15;          // bottom of the nut slot above the floor; a 16 mm screw ends 2 mm below it
 
-/* [Mounting ears] spaced at least 20 mm off the metal box (antenna) */
-ear_y = [16, 94];
-ear_len = 12;
+/* [Screws] M2.5 countersunk (90 degree) and M2.5 nuts from the kit */
+m25_clear = 2.8;
+csk_d = 5.3;           // head 5.0 (measured) + clearance
+nut_af = 5.4;          // nut 5.0 across flats + clearance
+part_nut_depth = 3.4;  // pockets for the boards' nuts, from behind; M2.5 x 10 with a washer
+m2_clear = 2.4;        // perfboards and microSD reader: M2 x 10
+m2_nut_af = 4.3;       // M2 nut 4.0 across flats + clearance
+m2_nut_depth = 2.4;    // pockets from behind
+m2_standoff_d = 5.5;
+post_d = 9;            // case posts, part of the back
+post_inset = 5;
+post_gap = 0.2;        // posts end this far below the front, so the screws clamp the walls
+case_nut_z = 10.7;     // top of the case nut above the floor: a 25 mm screw ends 2.7 below it
+
+/* [Perfboards] two, each 70 wide x 50 tall here: FireBeetle on the left one, antenna up; power on the right one */
+board = [70.12, 50];   // measured
+boards = [[5, 64], [78, 64]];
+board_hole_inset = 1.5; // corner hole centres from the board's edges, measured; M2 holes
+standoff_h = 5;
+standoff_d = 7;         // CT1780 boards, M2.5
+
+/* [HW-125 microSD] bottom left on four standoffs, card slot at the bottom wall, M2 x 10 screws; measured */
+sd_board = [23.6, 42.2];
+sd_holes_pitch = [20, 37.5]; // hole centres, assumed centred on the board
+sd_x = 25;                // centre of the reader and its card slot
+sd_y = 1.1;               // gap between the reader and the bottom wall
+sd_h = 5;                 // standoffs: underside of the reader above the floor
+sd_z = sd_h + 1.52 + 1.75 / 2; // centre of the card socket: board 1.52 mm thick, socket 1.75 mm tall
+sd_cut = [16, 5];
+
+/* [CT1780 boards] 22 x 44 mm, screw terminals toward the bottom wall, Gravity socket at the top */
+tc = [22, 44];
+tc_x = [53, 78, 103];   // centres
+tc_y = 17;              // terminal end; room below it for the cables to bend
+tc_hole_y = 19;         // holes from the terminal end, measured
+tc_hole_pitch = 16;     // spacing of the two holes, measured
+
+/* [Cables] mouse holes in the bottom wall's back edge, each with a zip tie through the floor */
+cable_w = 6;
+cable_h = 6.5;
+pwr_cable = 7;              // width and height of the 5 V cable's hole: two 18 AWG wires, sheathed or not
+pwr_x = 120;                // 5 V cable from the metal box, below J4
+ssr_x = 135;                // SSR control cable, below J1
+tie_w = 1.8;
+tie_l = 4;
+
+/* [Mounting ears] on the back, spaced at least 20 mm off any metal (antenna) */
+ear_y = [10, inner_d - 10];
+ear_len = 13;
 ear_w = 12;
-ear_t = 4;
 ear_hole = 4.5;
 
+/* [Side mounting] on the metal box's right side, 20 mm spacers, top end sticking up past the steel */
+mount = "ears";             // "ears", or "side": no ears, four M4 countersunk bolts through the back, heads under the boards
+side_holes = [for (x = [26.5, 126.5], y = [30, 80]) [x, y]];
+m4_clear = 4.4;
+m4_csk_d = 8.6;             // assumed: M4 countersunk heads are about 8 mm across
+
 $fn = 48;
-outer_w = inner_w + 2 * wall;
-outer_d = inner_d + 2 * wall;
-base_h = floor_t + inner_h;
+e = 0.01;
 
-// 90 degree countersink whose rim is at z = top, with headroom above it
-module countersink(top) {
-    translate([0, 0, top - (csk_d - m25_clear) / 2]) cylinder(d1 = m25_clear, d2 = csk_d, h = (csk_d - m25_clear) / 2 + 0.001);
-    translate([0, 0, top]) cylinder(d = csk_d, h = 1);
+post_pos = [for (x = [post_inset, inner_w - post_inset], y = [post_inset, inner_d - post_inset]) [x, y]];
+board_holes = [for (b = boards, x = [0, 1], y = [0, 1])
+    [b[0] + (x == 0 ? board_hole_inset : board[0] - board_hole_inset), b[1] + (y == 0 ? board_hole_inset : board[1] - board_hole_inset)]];
+tc_holes = [for (x = tc_x, s = [-1, 1]) [x + s * tc_hole_pitch / 2, tc_y + tc_hole_y]];
+sd_holes = [for (x = [-1, 1], y = [-1, 1]) [sd_x + x * sd_holes_pitch[0] / 2, sd_y + sd_board[1] / 2 + y * sd_holes_pitch[1] / 2]];
+
+// rectangle grown by g beyond the inner walls, corners following the outside
+module outline(g) { offset(max(corner_r - wall + g, 0.5)) offset(-max(corner_r - wall + g, 0.5)) translate([-g, -g]) square([inner_w + 2 * g, inner_d + 2 * g]); }
+
+module lip() { difference() { outline(-fit); outline(-fit - lip_t); } }
+
+module mouse_hole(h, w = cable_w) { // 2D, centred, open at the bottom
+    translate([-w / 2, -1]) square([w, h - w / 2 + 1]);
+    translate([0, h - w / 2]) circle(d = w);
 }
 
-module rounded_box(w, d, h, r) {
-    translate([r, r, 0]) linear_extrude(h) offset(r) square([w - 2 * r, d - 2 * r]);
+module hex(af, h) { cylinder(d = af / cos(30), h = h, $fn = 6); }
+
+// 90 degree countersink whose rim is at z = 0, opening toward +z
+module countersink() {
+    translate([0, 0, -(csk_d - m25_clear) / 2]) cylinder(d1 = m25_clear, d2 = csk_d, h = (csk_d - m25_clear) / 2 + e);
+    cylinder(d = csk_d, h = 1);
 }
 
-boss_pos = [[boss_inset, boss_inset], [inner_w - boss_inset, boss_inset],
-            [boss_inset, inner_d - boss_inset], [inner_w - boss_inset, inner_d - boss_inset]];
+module cable_cuts(extra = 0) {
+    translate([ssr_x, 5, 0]) rotate([90, 0, 0]) linear_extrude(20) offset(extra) mouse_hole(cable_h);
+    translate([pwr_x, 5, 0]) rotate([90, 0, 0]) linear_extrude(20) offset(extra) mouse_hole(pwr_cable, pwr_cable);
+    for (x = tc_x) translate([x, 5, 0]) rotate([90, 0, 0]) linear_extrude(20) offset(extra) mouse_hole(cable_h);
+}
 
-board_holes = [for (x = [board_hole_inset, board_w - board_hole_inset])
-               for (y = [board_hole_inset, board_d - board_hole_inset])
-               [board_x + x, board_y + y]];
+// slots for a zip tie around something d wide, with a channel behind so the tie sits flush
+module tie(d) {
+    for (s = [-1, 1]) translate([s * (d / 2 + tie_w / 2) - tie_w / 2, -tie_l / 2, -floor_t - 1]) cube([tie_w, tie_l, floor_t + 2]);
+    translate([-d / 2 - tie_w, -tie_l / 2, -floor_t - 1]) cube([d + 2 * tie_w, tie_l, 1 + 1.5]);
+}
 
-module base() {
+module ear(side) { // side 0 = left, 1 = right
+    x = side == 0 ? -wall - ear_len : inner_w + wall;
     difference() {
-        union() {
-            // shell
-            difference() {
-                translate([-wall, -wall, -floor_t]) rounded_box(outer_w, outer_d, base_h, corner_r);
-                translate([0, 0, 0]) rounded_box(inner_w, inner_d, inner_h + 1, max(corner_r - wall, 0.5));
-            }
-            // lid bosses, full height
-            for (p = boss_pos) translate([p[0], p[1], -floor_t]) cylinder(d = boss_d, h = base_h);
-            // perfboard standoffs
-            for (p = board_holes) translate([p[0], p[1], 0]) cylinder(d = standoff_d, h = standoff_h);
-            // mounting ears on both side walls
-            for (y = ear_y, side = [0, 1])
-                translate([side == 0 ? -wall - ear_len : inner_w + wall, y - ear_w / 2, -floor_t])
-                    difference() {
-                        hull() {
-                            cube([ear_len, ear_w, ear_t]);
-                        }
-                        translate([side == 0 ? ear_len / 2 - 1 : ear_len / 2 + 1, ear_w / 2, -1])
-                            cylinder(d = ear_hole, h = ear_t + 2);
-                    }
-        }
-        // lid screw holes, blind, each through a nut slot that opens toward the middle of the box
-        for (p = boss_pos) let(a = atan2(p[1] < inner_d / 2 ? 1 : -1, p[0] < inner_w / 2 ? 1 : -1)) {
-            translate([p[0], p[1], lid_nut_z - 4]) cylinder(d = m25_clear, h = inner_h - lid_nut_z + 5);
-            translate([p[0], p[1], lid_nut_z]) rotate([0, 0, a + 60]) cylinder(d = nut_af / cos(30), h = nut_h, $fn = 6);
-            translate([p[0], p[1], lid_nut_z]) rotate([0, 0, a]) translate([0, -nut_af / 2, 0]) cube([boss_d, nut_af, nut_h]);
-        }
-        // perfboard screw holes, nuts pressed up into hex pockets from under the floor
-        for (p = board_holes) {
-            translate([p[0], p[1], -floor_t - 1]) cylinder(d = m25_clear, h = floor_t + standoff_h + 2);
-            translate([p[0], p[1], -floor_t - 0.01]) cylinder(d = nut_af / cos(30), h = floor_t + 1, $fn = 6);
-        }
-        // USB-C on the left wall
-        translate([-wall - 1, usb_y, usb_z]) rotate([0, 90, 0])
-            linear_extrude(wall + 2) offset(1.5) square([usb_cut[1] - 3, usb_cut[0] - 3], center = true);
-        // microSD slot on the left wall
-        translate([-wall - 1, sd_y - sd_cut[0] / 2, sd_z - sd_cut[1] / 2]) cube([wall + 2, sd_cut[0], sd_cut[1]]);
-        // cable glands on the bottom wall
-        for (x = gland_x) translate([x, inner_d - 1, gland_z]) rotate([-90, 0, 0]) cylinder(d = gland_d, h = wall + 2);
-        // zip-tie slots in the CT1780 bay, two per board
-        for (cx = [18, 55], dy = [-9, 9])
-            translate([cx - 2, (inner_d + board_y + board_d) / 2 + dy - 1.5, -floor_t - 1]) cube([4, 3, floor_t + 2]);
+        translate([side == 0 ? x : x - 6, -ear_w / 2, -floor_t]) cube([ear_len + 6, ear_w, floor_t]);
+        translate([x + ear_len / 2 + (side == 0 ? -1 : 1), 0, -floor_t - 1]) cylinder(d = ear_hole, h = floor_t + 2);
     }
 }
 
-module lid() {
+module back(mount = mount) {
     difference() {
         union() {
-            translate([-wall, -wall, 0]) rounded_box(outer_w, outer_d, lid_t, corner_r);
-            // locating lip inside the walls, cut back around the bosses
+            translate([0, 0, -floor_t]) linear_extrude(floor_t) outline(wall);
             difference() {
-                translate([fit, fit, -lip_h]) rounded_box(inner_w - 2 * fit, inner_d - 2 * fit, lip_h, 0.8);
-                translate([fit + lip_t, fit + lip_t, -lip_h - 1])
-                    rounded_box(inner_w - 2 * (fit + lip_t), inner_d - 2 * (fit + lip_t), lip_h + 2, 0.5);
-                for (p = boss_pos) translate([p[0], p[1], -lip_h - 1]) cylinder(d = boss_d + 2 * fit + 1, h = lip_h + 1.01);
+                translate([0, 0, -e]) linear_extrude(lip_h + e) lip();
+                cable_cuts(0.5);
+            }
+            for (p = post_pos) translate([p[0], p[1], -e]) cylinder(d = post_d, h = inner_h - post_gap + e);
+            for (p = tc_holes) translate([p[0], p[1], -e]) cylinder(d = standoff_d, h = standoff_h + e);
+            for (p = board_holes) translate([p[0], p[1], -e]) cylinder(d = m2_standoff_d, h = standoff_h + e);
+            for (p = sd_holes) translate([p[0], p[1], -e]) cylinder(d = m2_standoff_d, h = sd_h + e);
+            if (mount == "ears") for (y = ear_y, s = [0, 1]) translate([0, y, 0]) ear(s);
+        }
+        // case screws from the front, nuts drawn up into deep hex pockets from behind
+        for (p = post_pos) translate([p[0], p[1], 0]) {
+            translate([0, 0, -floor_t - 1]) cylinder(d = m25_clear, h = inner_h + floor_t + 2);
+            translate([0, 0, -floor_t - 1]) hex(nut_af, floor_t + case_nut_z + 1);
+        }
+        // board screws from the front, nuts pressed in from behind
+        for (p = tc_holes) translate([p[0], p[1], -floor_t - 1]) {
+            cylinder(d = m25_clear, h = floor_t + standoff_h + 2);
+            hex(nut_af, part_nut_depth + 1);
+        }
+        for (p = concat(board_holes, sd_holes)) translate([p[0], p[1], -floor_t - 1]) {
+            cylinder(d = m2_clear, h = floor_t + max(standoff_h, sd_h) + 2);
+            hex(m2_nut_af, m2_nut_depth + 1);
+        }
+        if (mount == "side") for (p = side_holes) translate([p[0], p[1], 0]) {
+            translate([0, 0, -floor_t - 1]) cylinder(d = m4_clear, h = floor_t + 2);
+            translate([0, 0, -(m4_csk_d - m4_clear) / 2]) cylinder(d1 = m4_clear, d2 = m4_csk_d, h = (m4_csk_d - m4_clear) / 2 + e);
+        }
+        // zip ties: 5 V cable, SSR cable, thermocouple cables
+        translate([pwr_x, 20, 0]) tie(6);
+        translate([ssr_x, 20, 0]) tie(5);
+        for (x = tc_x) translate([x, 8, 0]) tie(5);
+    }
+}
+
+module walls() {
+    difference() {
+        linear_extrude(inner_h, convexity = 4) difference() { outline(wall); outline(0); }
+        cable_cuts();
+        // microSD slot, with a scoop for a fingertip
+        translate([sd_x - sd_cut[0] / 2, -wall - 1, sd_z - sd_cut[1] / 2]) cube([sd_cut[0], wall + 2, sd_cut[1]]);
+        translate([sd_x, -wall - 7.2, sd_z]) sphere(d = 18);
+    }
+}
+
+module front() { // in place: its underside at z = inner_h
+    difference() {
+        union() {
+            translate([0, 0, inner_h]) linear_extrude(front_t) outline(wall);
+            difference() {
+                translate([0, 0, inner_h - lip_h]) linear_extrude(lip_h + e) lip();
+                for (p = post_pos) translate([p[0], p[1], inner_h - lip_h - 1]) cylinder(d = post_d + 2 * fit, h = lip_h + 1);
             }
         }
-        for (p = boss_pos) {
-            translate([p[0], p[1], -lip_h - 1]) cylinder(d = m25_clear, h = lid_t + lip_h + 2);
-            translate([p[0], p[1], 0]) countersink(lid_t);
+        for (p = post_pos) translate([p[0], p[1], 0]) {
+            cylinder(d = m25_clear, h = inner_h + front_t + 1);
+            translate([0, 0, inner_h + front_t]) countersink();
         }
     }
 }
 
-if (part == "base") base();
-else if (part == "lid") translate([0, 0, lid_t]) rotate([180, 0, 0]) lid();
-else {
-    color("#d8d4c8") base();
-    color("#bfb8a6", 0.6) translate([0, 0, inner_h + 8]) lid();
+if (part == "front") translate([0, 0, inner_h + front_t]) rotate([180, 0, 0]) front();
+else if (part == "walls") walls();
+else if (part == "back") translate([0, 0, floor_t]) back();
+else if (part == "assembly") {
+    color("#cbbf9f") back();
+    color("#7f97a3") translate([0, 0, 20]) walls();
+    color("#e4dfd0") translate([0, 0, 40]) front();
 }
