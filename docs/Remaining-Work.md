@@ -1,6 +1,6 @@
 # KilnManager Remaining Work
 
-Compiled 2026-12-13 (updated 2026-12-19) from `Kiln-Controller-Spec-V1.md`, `Kiln-Remote-Spec-V1.md`, the working tree, and the remote firmware (then `../KilnRemote`, now `remote/`).
+Updated 2026-12-27. Covers the controller, the remote (`remote/`) and the hardware. Background is in `Kiln-Controller-Spec-V1.md` and `Kiln-Remote-Spec-V1.md`.
 
 ## Status Summary
 
@@ -24,10 +24,8 @@ Compiled 2026-12-13 (updated 2026-12-19) from `Kiln-Controller-Spec-V1.md`, `Kil
 ### A. Finish and land the in-flight work
 
 - [x] The remote firmware is under git: its own repository from 2026-12-18, moved into `remote/` of this repository with its history on 2026-12-19.
-- [x] ~~Commit the paired-SSR refactor separately from the ESP-NOW work.~~ Already in the history (it is in the initial controller commit).
-- [ ] Verify with a low-voltage indicator that GPIO 25 and 26 always switch together, including at boot.
-- [x] Mark stale decision-log rows (2026-09-09 independent channels, 2026-09-13 single SSR) as superseded.
-- [x] Move the Phase 3–5 roadmap bullets out of the decision-log table in `Kiln-Remote-Spec-V1.md`.
+- [x] Both relays run from GPIO 25 through one 2N2222, so they always switch together; dry-fired on the bench.
+- [ ] Verify with a low-voltage indicator that neither relay turns on during boot.
 
 ### B. ESP-NOW correctness and safety bugs (controller + remote)
 
@@ -73,7 +71,7 @@ Still open:
 - [ ] Confirm `kMaxKilnTemperatureFahrenheit` against the kiln's rating (kept at 2350 F for now, decided 2026-12-13).
 - [ ] Bench-test each fault path with the SSR wires disconnected: unplug a thermocouple, lower the max temperature to trip over-temperature, hang the loop to trip the watchdog, then clear.
 - [ ] Tune the stuck-output and ineffective-heating thresholds from real firing data.
-- [ ] Build the 2N2222 SSR driver (both relays on GPIO 25) with its 10 kΩ base pull-down so the relays stay off during reset (circuit in the controller spec).
+- [ ] Confirm the SSR driver's 10 kΩ base pull-down keeps both relays off during a reset (circuit in the controller spec).
 - [ ] Remote: a Clear Faults button and a fault-name display (telemetry already carries the bits).
 - [x] Hardware protection decided 2026-12-19: a manual 2-pole UL 489 breaker instead of a contactor, fuses and an independent cutoff. Nothing removes power automatically if a relay fails shorted.
 
@@ -121,7 +119,6 @@ Still open:
 - [ ] Active-run checkpoint (profile ID, segment, elapsed, target), persisted periodically.
 - [ ] Restart-with-checkpoint: come up off and require operator resume or discard.
 - [ ] Detect USB versus battery power (VBUS divider to ADC) and add the PH2.0 battery. Expose the power source in status and telemetry.
-- [ ] Decide whether to keep the enlarged NVS partition.
 - [x] Clock without Wi-Fi (2026-12-19, `feature/offline-clock`): browser time set automatically while unset, internet time wins, time zone inferred from the browser and changeable in Settings; offline setup on the kiln's own network; recovery retries the saved Wi-Fi.
 - [ ] Test offline setup end to end on a phone (needs the saved Wi-Fi cleared, then re-entered), and a power cut without Wi-Fi (clock unset, set again on the next page load).
 - [ ] Optional: a battery-backed clock (for example a DS3231 on I2C) so the time survives power cuts without Wi-Fi or a browser.
@@ -156,7 +153,7 @@ Step 1 (controller updates itself) done 2026-12-19 and tested on the board: pass
 - [x] Install progress on the page: upload bar, restart spinner, and a validation bar timed from the controller's trial clock; resumes on reload.
 - [x] Verified on the board 2026-12-19: 0.5.5-test installed and kept; a reset 10 s into 0.5.6-test's trial rolled back to 0.5.5-test, and the page showed the failure, its reason, and the running version.
 - [ ] Exercise the 5-minute no-Wi-Fi rollback path on the board (needs a test image that does not connect).
-- [x] Step 2: controller updates the paired remote over ESP-NOW. Built 2026-12-19: SD staging with identity check, stop-and-wait transfer (11 host tests incl. a lossy-link simulation), remote receiver with progress screen and trial/rollback, remote version and update record in the heartbeat, a remote section with progress stages on the firmware page. Controller 0.6.0 flashed over USB; remote 0.2.0 (`min_spiffs.csv`) needs its one USB flash.
+- [x] Step 2: controller updates the paired remote over ESP-NOW. Built 2026-12-19: SD staging with identity check, stop-and-wait transfer (11 host tests incl. a lossy-link simulation), remote receiver with progress screen and trial/rollback, remote version and update record in the heartbeat, a remote section with progress stages on the firmware page. Controller 0.6.0 and remote 0.2.0 were flashed over USB.
 - [x] Step 2 hardware test 2026-12-19: remote flashed to 0.2.0 over USB (pairing kept through the partition change); 0.2.1-test sent from the firmware page, installed, and kept after its trial (`result: succeeded`, 0.2.0 to 0.2.1-test).
 - [x] The first attempt failed at 66 % of the upload to the controller: the SD debug log shows `Reset reason: task watchdog` (read via the new `/api/debug/log?files=1` and `?file=`). The web server reads an upload inside one loop pass with no time limit, and an SD write can block for seconds while the card allocates space; either can exceed the 8 s loop watchdog. Fixed 2026-12-19 with `UploadGuard`: during a firmware upload (controller or remote, kiln idle and cool only) the watchdog is 60 s, and the connection is closed after 20 s without data. Needs a hardware retest of a remote image upload.
 - [x] Measured 2026-12-19 (`POST /api/debug/sd-bench`, 30 GB card at 4 MHz SPI, kiln idle): streaming 8 MB in 1436-byte writes ran at 335 KB/s with the slowest write 17 ms; 8192 open-append-close cycles of 64 bytes (how the logs write) averaged 18 ms, slowest 107 ms, with 150 of them at 50-250 ms bunched together (card housekeeping). No write came near the 8 s watchdog, so the failed upload was most likely a network stall, which `UploadGuard` now handles. Every SD operation on the loop is timed while the kiln's debug mode is on (`sdTiming` in `/api/status`: count, total, slowest and which, over 250 ms, over 1 s); turn debug mode on for the first real firings and watch it.
@@ -165,3 +162,12 @@ Step 1 (controller updates itself) done 2026-12-19 and tested on the board: pass
 - [ ] Still to exercise: reset the remote during a trial and check the rollback and its message on the page; a controller image offered as remote firmware is refused.
 - [ ] Step 3: GitHub Actions builds both firmwares on a tag and publishes them as release files with a manifest (versions, checksums); the controller checks for and installs releases (needs a public repository or a separate public release repository).
 - [ ] Step 4: ESP Web Tools install page (GitHub Pages) for the first USB flash.
+
+### K. Enclosures
+
+- [ ] Now: mount the mains parts and the controller on an open board for testing (decided 2026-12-28). Wire it as in `hardware/mains_wiring.html`. Test the 5 V side first, then the relays without the kiln, then the kiln, attended the whole time. Temporary only: never leave it energized unattended.
+- [ ] Later: metal box for the mains parts. Draft layout in `hardware/mains_box_layout.scad` (16 × 20 × 8 in steel, 120 mm exhaust fan, filtered intake, breaker handle through the door). Before drilling: measure the heat sinks, terminal block and breaker, test the radio signal with the controller taped in place, and add the fan and its 1 A fuse to the mains wiring diagram.
+- [ ] Later, with the metal box: decide whether to print the controller's back with `mount = "side"` in `controller_box.scad` (four M4 bolts, no ears). The files in `stl/` have the ears.
+- [ ] Controller enclosure redesign (layout approved 2026-12-27, updated to the measured boards; not printed): front plate, ring of walls and a back that carries everything; screws from the front; three CT1780 boards; microSD reader, thermocouple boards and cables in a row along the bottom, the circuit split over two 50 × 70 perfboards above them; 5 V from the Mean Well through a cable hole and fuse F3 on the right perfboard, no power switch; the programming port reached by lifting the walls off. The mounted boards are measured; the fuse holder's pin spacing only matters for soldering.
+- [ ] Firmware for three thermocouples: `kThermocoupleCount` is 1, the firing log and remote telemetry carry only two sensors.
+- [ ] Print and build the remote enclosure (design approved 2026-12-27, not printed). Afterwards, compare the signal strength on and off a steel shelf. Check that the display posts (6.4 mm across, 5 mm at the board) clear the glass and the solder joints.

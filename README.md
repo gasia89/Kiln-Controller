@@ -4,14 +4,22 @@ PlatformIO Arduino application for the DFRobot FireBeetle 2 ESP32-E.
 
 ## Status
 
-This is a compileable control foundation. Outputs start off. The CT1780 reader is isolated behind `IThermocoupleReader` and implements the vendor-documented 1-Wire protocol; live sensor and kiln safety validation are still required.
+The firmware runs on the bench: live thermocouple readings, the SD card, the remote and a dry run of the relays all work. It has not been tested on the kiln, so keep mains disconnected until the checks in [Remaining-Work](docs/Remaining-Work.md) are done.
+
+## Documentation
+
+- [Controller board wiring](hardware/enclosures/controller_wiring.html) and [mains wiring](hardware/mains_wiring.html) (open in a browser)
+- [Enclosures](hardware/enclosures/README.md): models, print files, screws and assembly
+- [CT1780 setup](Setup-CT1780.md): thermocouple amplifier wiring and bring-up
+- [Controller spec](docs/Kiln-Controller-Spec-V1.md) and [remote spec](docs/Kiln-Remote-Spec-V1.md)
+- [Remaining work](docs/Remaining-Work.md)
 
 ## Hardware defaults
 
 - Thermocouple data bus: GPIO 14 (silkscreen `14/D6`)
 - MicroSD Chip Select (CS): GPIO 13 (silkscreen `13/D7`)
 - MicroSD SPI: SCK `18/SCK`, MISO `19/MISO`, MOSI `23/MOSI`
-- Thermocouple count: 1 for testing; set `kThermocoupleCount` to 2 for production
+- Thermocouple count: 1 for testing (`kThermocoupleCount`); the box holds three amplifiers, but the firing log and remote carry only two sensors so far
 - Thermocouple calibration: set `kThermocoupleOffsetsFahrenheit[DIP address]` in `src/main.cpp`
 - Temperature control: PID (`makePidConfig()` in `src/main.cpp`, defaults in `include/PidController.h`); regulates on the hottest thermocouple (`kControlSensorPolicy`). Profile ramps follow the programmed rate.
 - Safety maximum: set `kMaxKilnTemperatureFahrenheit` in `src/main.cpp` to the kiln's rating (default 2350 F). Reaching it latches an over-temperature fault; targets and profile segments above it are rejected. There is no independent hardware cutoff: the fault stops the firmware asking for heat, and the manual breaker is the only way to remove power.

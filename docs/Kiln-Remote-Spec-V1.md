@@ -3,7 +3,8 @@
 ## Document Status
 
 - **Created:** 2026-09-13
-- **Status:** Architecture & Design Specification (Planning Phase)
+- **Status:** In use: pairing, telemetry, control, manual power, sleep and wireless updates work. Profile sync and the profile editor are still planned (see `Remaining-Work.md`, D and E)
+- **Enclosure:** [hardware/enclosures](../hardware/enclosures/README.md)
 - **Target Remote Board:** DFRobot FireBeetle 2 ESP32-E (N16R2 – 16MB Flash, 2MB PSRAM)
 - **Target Display/Touch:** DFRobot 3.5" 480×320 IPS Capacitive Touchscreen with GDI Interface ([DFR1092 / Product 3025](https://www.dfrobot.com/product-3025.html))
 - **Target Kiln Controllers:** DFRobot FireBeetle 2 ESP32-E nodes running `KilnManager`
@@ -11,12 +12,12 @@
 
 ---
 
-## 1. Executive Summary & Pivot Goal
+## 1. Summary & Goal
 
-### 1.1 The Pivot: Offline-First Operation via ESP-NOW
-The current Kiln Controller relies on Wi-Fi (SoftAP setup mode and Station mode) to serve a browser-based Web UI. In workshop, studio, and outdoor kiln environments, local Wi-Fi router coverage is often unavailable, unreliable, or cumbersome to configure.
+### 1.1 Offline-First Operation via ESP-NOW
+The Kiln Controller serves a browser-based Web UI over Wi-Fi. In workshop, studio, and outdoor kiln environments, local Wi-Fi router coverage is often unavailable, unreliable, or cumbersome to configure.
 
-This pivot introduces a **dedicated handheld/wall-mounted Kiln Remote Hub** communicating directly with one or multiple Kiln Controllers via **ESP-NOW**.
+The remote is a **dedicated handheld/wall-mounted Kiln Remote Hub** that communicates directly with one or multiple Kiln Controllers via **ESP-NOW**.
 
 ```
 +-----------------------------------------------------------------------------------------+
@@ -36,7 +37,7 @@ This pivot introduces a **dedicated handheld/wall-mounted Kiln Remote Hub** comm
 |          KILN CONTROLLER #1          |                      |          KILN CONTROLLER #2          |
 |  FireBeetle 2 ESP32-E                |                      |  FireBeetle 2 ESP32-E                |
 |  * CT1780 Thermocouples (Top/Bottom) |                      |  * CT1780 Thermocouples (Top/Bottom) |
-|  * Paired Phase SSR Outputs          |                      |  * Paired Phase SSR Outputs          |
+|  * One Heater Output (SSRs)          |                      |  * One Heater Output (SSRs)          |
 |  * SD Card Profile Repository        |                      |  * SD Card Profile Repository        |
 |  * Autonomous Safety & Failsafe      |                      |  * Autonomous Safety & Failsafe      |
 +--------------------------------------+                      +--------------------------------------+
@@ -52,8 +53,8 @@ This pivot introduces a **dedicated handheld/wall-mounted Kiln Remote Hub** comm
    - Manual heater output control (duty cycle percentage).
    - Target temperature hold mode.
    - Event logging, diagnostics, and fault clearance.
-4. **Autonomous Kiln Safety:** The Kiln Controller continues running scheduled profiles autonomously if the Remote is switched off, out of range, or rebooted. Manual mode defaults to a safe zero-power timeout upon communication loss.
-5. **Fluid Capacitive Touch Experience:** 5-point capacitive touch (GT911) driving a 480×320 IPS panel via LVGL (Light and Versatile Graphics Library) or custom hardware-accelerated GUI.
+4. **Autonomous Kiln Safety:** The Kiln Controller continues running scheduled profiles autonomously if the Remote is switched off, out of range, or rebooted. Manual power keeps running too; the controller's safety limits still apply, and its Web UI can stop it.
+5. **Fluid Capacitive Touch Experience:** 5-point capacitive touch (GT911) on a 480×320 IPS panel.
 
 ---
 
@@ -65,7 +66,6 @@ This pivot introduces a **dedicated handheld/wall-mounted Kiln Remote Hub** comm
 - **Display Controller IC:** ST7365P (SPI interface, 16-bit RGB565 color).
 - **Touch Controller IC:** Goodix GT911 (I2C interface, address `0x5D`, 5-point capacitive touch).
 - **Onboard Screen MicroSD:** Built-in push-push MicroSD card slot on the DFR1092 screen module (`SD_CS = D8` / GPIO 5) loaded with a 32GB FAT32 card for remote profile caching, offline logs, and GUI assets.
-- **GUI Engine Support:** LVGL (Light and Versatile Graphics Library) v8.3 / v9.x with double-buffering allocated in 2MB PSRAM for high-performance 60 FPS rendering.
 - **Connection:** Single 18-pin 0.5mm FPC GDI cable directly connecting the FireBeetle 2 ESP32-E GDI port to the DFR1092 screen GDI port.
 - **Power:** USB-C 5V input or 3.7V LiPo battery via onboard FireBeetle charging circuit.
 
@@ -112,7 +112,7 @@ sequenceDiagram
 
     Note over R,K: Phase 2: Real-time Telemetry (1 Hz)
     loop Every 1000ms
-        K->>R: MSG_TELEMETRY (TempTop, TempBottom, Target, State, SSR1, SSR2, Alerts)
+        K->>R: MSG_TELEMETRY (TempTop, TempBottom, Target, State, HeaterDuty, Alerts)
         R->>K: MSG_TELEMETRY_ACK (Optional / Heartbeat keepalive)
     end
 
@@ -222,7 +222,7 @@ Special high-priority broadcast/unicast payload that immediately cuts SSR power 
 
 ### 4.1 Display Layout & Framework
 - **Resolution:** 480 × 320 px (Landscape orientation).
-- **GUI Engine:** LVGL v8.3 / v9.x or optimized lightweight embedded widgets.
+- **GUI Engine:** DFRobot_GDL. Moving to LVGL is undecided.
 - **Color Palette:**
   - Dark Theme Background (`#121212`) for high contrast and reduced power.
   - Accent Firing Orange (`#FF5722`) for active heating and setpoints.
@@ -231,6 +231,8 @@ Special high-priority broadcast/unicast payload that immediately cuts SSR power 
   - Cool Cyan (`#00BCD4`) for cooling segments and soak phases.
 
 ### 4.2 Screen Wireframes & Navigation Flow
+
+This is the intended design; section 7 says which screens exist.
 
 ```
 +-----------------------------------------------------------------------------+
@@ -274,9 +276,9 @@ Special high-priority broadcast/unicast payload that immediately cuts SSR power 
    - **Wireless Profile Sync:** One-touch button to upload the profile to one or all paired kilns.
 
 4. **Manual Mode & Bench Tuning:**
-  - Touch slider (0–100%) for the shared paired-SSR heater output.
+  - Touch slider (0–100%) for the shared heater output (both SSRs).
    - Real-time response feedback displaying actual thermocouple rise rate.
-   - Safety Deadman Heartbeat (auto shutoff after 5s if communication drops).
+   - A lost link is shown as status only and does not change the power.
 
 5. **Settings & Wireless Discovery:**
    - Built: **SETTINGS** in the fleet header opens a Debug Mode screen with an ON/OFF switch for this remote (saved in NVS `remote`/`debug`; adds the 5 s status line, touches and button presses to the serial log) and one per visible kiln (sends `SetDebugMode`; shows `...` until the kiln's telemetry agrees, up to 3 s). Kilns paired to another remote are listed without a switch. The header button is orange and reads `SETTINGS DBG` while the remote's own debug mode is on.
@@ -301,11 +303,11 @@ remote/
     ProfileSyncManager.h                 # Chunked wireless profile upload/download
     RemoteConfig.h                       # NVS settings (paired kilns, units, brightness)
     ui/
-      UiEngine.h                         # LVGL / widget engine coordinator
+      UiEngine.h                         # Widget engine coordinator
       ScreenFleetDashboard.h             # Multi-kiln overview screen
       ScreenKilnFocus.h                  # Single-kiln live telemetry & control screen
       ScreenProfileEditor.h              # Profile builder & touch keypad
-      ScreenManualMode.h                 # Manual coil sliders screen
+      ScreenManualMode.h                 # Manual heater power screen
       ScreenSettings.h                   # Pairing, scan, and system preferences
   src/
     DisplayDriver.cpp
@@ -324,15 +326,15 @@ remote/
     main.cpp
 ```
 
-### 5.2 Kiln Controller Firmware Updates (`KilnManager/`)
-To support the remote, the existing `KilnManager` controller codebase will be extended with:
+### 5.2 Kiln Controller Support
+The controller supports the remote with:
 1. `include/EspNowKilnService.h` & `src/EspNowKilnService.cpp`:
-   - Runs alongside or in place of `KilnWebServer`.
+   - Runs alongside `KilnWebServer`.
    - Handles `MSG_DISCOVERY_PING` and sends node capabilities (`MSG_DISCOVERY_PONG`).
    - Handles pairing requests and registers the Remote MAC as a trusted peer.
    - Broadcasts `TelemetryPayload` every 1000ms.
-   - Receives `CommandPayload` and invokes `KilnController` methods (`startProfile`, `stop`, `pauseProfile`, `setManualCoil`, etc.).
-   - Implements chunked read/write with `SdCardHeatingProfileRepository` for wireless profile syncing.
+   - Receives `CommandPayload` and invokes `KilnController` methods (`startProfile`, `stop`, `pauseProfile`, `setManualPower`, etc.).
+   - Planned: chunked read/write with `SdCardHeatingProfileRepository` for wireless profile syncing.
 2. `include/EspNowProtocol.h`:
    - Shared single-source-of-truth header containing all packet definitions, structs, opcodes, and CRC helpers used by both Kiln Controller and Kiln Remote.
 
@@ -351,62 +353,17 @@ To support the remote, the existing `KilnManager` controller codebase will be ex
 
 ---
 
-## 7. Step-by-Step Implementation Roadmap
+## 7. Status
 
-```mermaid
-gantt
-    title Kiln Remote Implementation Roadmap
-    dateFormat  YYYY-MM-DD
-    section Phase 1: Core Protocol
-    Define EspNowProtocol.h & Packet Structs         :p1a, 2026-09-14, 2d
-    Implement EspNowService on Kiln Controller      :p1b, after p1a, 3d
-    Unit Test Telemetry & Discovery Simulation      :p1c, after p1b, 2d
+| Phase | State |
+|---|---|
+| 1. ESP-NOW protocol and controller service | Done |
+| 2. Display and touch | Done, drawn with DFRobot_GDL; moving to LVGL is undecided |
+| 3. Screens | Fleet, kiln detail, manual power and debug settings done; profile editor and the other settings planned |
+| 4. Wireless profile sync | Planned |
+| 5. Range and multi-kiln testing | Planned |
 
-    section Phase 2: Remote Hardware & Graphics
-    Display & Touch Driver Bringup (ST7365P+GT911)  :p2a, after p1c, 3d
-    LVGL / GUI Engine Initialization                :p2b, after p2a, 3d
-    Touch Calibration & Screen Navigation           :p2c, after p2b, 2d
-
-    section Phase 3: Remote UI Screens
-    Fleet Dashboard & Kiln Card Widgets             :p3a, after p2c, 3d
-    Kiln Focus & Realtime Telemetry Display         :p3b, after p3a, 3d
-    Manual Mode Sliders & E-Stop                    :p3c, after p3b, 2d
-    Profile Editor & Touch Keypad                   :p3d, after p3c, 4d
-
-    section Phase 4: Wireless Profile Sync
-    Chunked Profile Transfer Protocol               :p4a, after p3d, 3d
-    SD Card Remote Browser & Upload/Download        :p4b, after p4a, 3d
-
-    section Phase 5: Integration & Safety Testing
-    Multi-Kiln Fleet Emulation & Range Testing      :p5a, after p4b, 3d
-    Failsafe Watchdog & E-Stop Live Validation      :p5b, after p5a, 2d
-```
-
-### Phase Details:
-- **Phase 1: Shared ESP-NOW Protocol & Controller Integration**
-  - Create `include/EspNowProtocol.h` shared between projects.
-  - Implement `EspNowKilnService` on `KilnManager` and hook into `main.cpp` loop.
-  - Verify discovery, pairing, and 1 Hz telemetry broadcast.
-
-- **Phase 2: Remote Hardware & Driver Bringup**
-  - Configure PlatformIO environment for FireBeetle 2 ESP32-E with 16MB Flash / 2MB PSRAM.
-  - Integrate ST7365P SPI display driver and GT911 I2C touch driver over GDI interface.
-  - Configure GUI library (LVGL) with double buffering in PSRAM.
-
-- **Phase 3: Touch Screen UI Development**
-  - Implement Fleet Dashboard (multi-kiln view).
-  - Implement Single Kiln Focus View with live temperatures, setpoints, and status.
-  - Implement Manual Mode with touch sliders.
-  - Implement Heating Profile Editor with step management and touch numeric input.
-
-- **Phase 4: Remote Profile Sync & SD Interoperability**
-  - Implement chunked profile download/upload over ESP-NOW.
-  - Allow storing profiles locally on the Remote and flashing them to any selected Kiln.
-
-- **Phase 5: Safety Validation, Range & Multi-Kiln Field Testing**
-  - Test simultaneous multi-kiln operation (2+ kilns).
-  - Validate packet loss handling, range limits (~100m), and out-of-range reconnection.
-  - Verify failsafe behaviors: kiln autonomous run upon remote power loss (profiles, holds, and manual power) and emergency stop response.
+Open tasks are in `Remaining-Work.md`, sections B, D, E and I.
 
 ---
 

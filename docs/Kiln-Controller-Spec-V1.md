@@ -11,13 +11,13 @@
 - Verified USB port: `COM8`
 - Verified MCU: ESP32-D0WD-V3, MAC `c0:cd:d6:c7:f8:24`
 
-## Initial State
+## Current State
 
-The FireBeetle upload process has been verified with a separate blink firmware. The blink image compiled, uploaded to `COM8`, passed flash hash verification, hard-reset the board, and was pushed as a reusable test environment.
+The controller firmware runs on the FireBeetle. It provides Wi-Fi setup, the Web UI and JSON API, profile firing with PID control, latched safety faults, firing logs, the ESP-NOW remote and wireless updates. One time-proportional output on GPIO 25 drives both SSRs. It starts off and stays off without valid thermocouple readings.
 
-The kiln application also compiles for the FireBeetle. It currently starts a Wi-Fi access point, exposes a web UI and JSON API, initializes two time-proportional SSR outputs in the off state, and keeps automatic heating off when no valid thermocouple reading exists. The outputs share one command and are driven together; they do not join the mains phases.
+Live CT1780 readings and the microSD reader are confirmed on the bench. In a dry run with no mains connected, the relays' indicator lights followed manual power set from the remote. Nothing has been tested on the kiln yet.
 
-The CT1780 reader now implements the vendor-documented 1-Wire protocol. It discovers and validates CT1780 devices during startup, reads signed 0.25 C temperature values with ROM and scratchpad CRC checks, rejects duplicate DIP addresses, and keeps invalid readings from enabling automatic heating. Live hardware validation is still required before kiln operation.
+Drawings: [controller board wiring](../hardware/enclosures/controller_wiring.html), [mains wiring](../hardware/mains_wiring.html) and [enclosures](../hardware/enclosures/README.md).
 
 ## Current Architecture
 
@@ -38,15 +38,15 @@ The CT1780 reader now implements the vendor-documented 1-Wire protocol. It disco
 
 These are provisional and must be confirmed before wiring or deployment:
 
-- One CT1780 reader bus with one sensor for testing and two sensors planned for production
+- One CT1780 reader bus with one sensor for testing, two planned for production, and room for a third in the enclosure
 - Per-sensor calibration offsets for top/bottom thermal differences
 - SSR control window: 2000 ms
 - Wi-Fi mode: secured, device-specific setup access point on first boot or recovery; station mode after successful provisioning
 - Web address: setup page at the setup AP IP during provisioning, then the station-mode DHCP IP or `http://kilnmanager.local/`
 - SSR output polarity: active-high at the GPIO (high = relay on), through one 2N2222 low-side driver that switches both relay inputs
-- Mains switching: one manual 2-pole UL 489 breaker; no contactor, fuses or automatic hardware cutoff
+- Mains switching: one manual 2-pole UL 489 breaker; no contactor, no fuses in the kiln circuit and no automatic hardware cutoff
 - SSRs are treated as time-proportional outputs, not high-frequency PWM outputs
-- **Single heater output:** The two mains phases remain electrically separate and are switched by separate SSRs, but both SSR inputs hang off one driver on one GPIO, GPIO 25 (`25/D2`). The relays cannot be switched independently, by firmware or by a wiring fault on a second pin. GPIO 26 (`26/D3`) is no longer used.
+- **Single heater output:** The two mains phases remain electrically separate and are switched by separate SSRs, but both SSR inputs hang off one driver on one GPIO, GPIO 25 (`25/D2`). The relays cannot be switched independently, by firmware or by a wiring fault on a second pin. GPIO 26 (`26/D3`) is unused.
 
 ### Wiring & GPIO Pinout Reference (FireBeetle 2 ESP32-E)
 
@@ -57,7 +57,7 @@ Header layout (USB-C port facing UP, board back/silkscreen facing UP, pins liste
 | 1 | `3/RXD` | GPIO 3 | Serial RX | USB Serial / Flashing |
 | 2 | `1/TXD` | GPIO 1 | Serial TX | USB Serial / Flashing |
 | 3 | `25/D2` | GPIO 25 | **Heater SSR control (both relays)** | Active-high time-proportional output to Q1's base through 560 Ω (10 kΩ base pull-down); Q1 switches both SSR inputs |
-| 4 | `26/D3` | GPIO 26 | Unused | Formerly the phase 2 SSR; left unconnected |
+| 4 | `26/D3` | GPIO 26 | Unused | Leave unconnected |
 | 5 | `0/D5` | GPIO 0 | *BOOT Pin* | **Do NOT connect CS here!** (Pulling low on boot forces bootloader mode) |
 | 6 | `14/D6` | GPIO 14 | **CT1780 1-Wire Data** | 1-Wire data bus (requires external 4.7 kΩ pull-up resistor to 3.3V) |
 | 7 | `13/D7` | GPIO 13 | **HW-125 MicroSD CS** | SPI Chip Select (`CS`) for HW-125 card reader |
@@ -77,10 +77,12 @@ Header layout (USB-C port facing UP, board back/silkscreen facing UP, pins liste
 
 | Power Rail | Connected Pin / Module | Notes & Decoupling |
 |---|---|---|
-| **5V / VIN** | HW-125 MicroSD `VIN` | Main 5V rail; 100 µF bulk capacitor installed directly across HW-125 `VIN` and `GND` pins |
+| **5V / VIN** | HW-125 MicroSD `VIN` | Main 5V rail; 100 µF bulk capacitor from 5 V to GND on the left perfboard, next to the reader's connector (jumper wires 10 cm or less) |
+| **5V input** | Mean Well 5 V supply, 50 W | 18 AWG from the supply in the metal box to J4, then fuse F3 (2 A slow-blow, 5 × 20 mm, on the right perfboard) to the FireBeetle's `VCC` pin and the 5 V rail; `−V` to GND. No power switch: the kiln breaker switches it. Before using the FireBeetle's own USB-C, turn the breaker off and pull F3 so two supplies never meet |
 | **3.3V** | CT1780 `VCC` & 1-Wire Pull-Up | Regulated 3.3V logic supply for CT1780 amplifiers and pull-up resistor |
-| **GND** | Module Grounds | Common system ground return for MCU, CT1780 modules, HW-125 card reader, and the SSR driver transistors' emitters and pull-downs |
-| **5V / VCC** | SSR `+` inputs | Both relay inputs' `+` terminals; their `−` terminals go to the driver transistors' collectors |
+| **GND** | Module Grounds | Common system ground return for MCU, CT1780 modules, HW-125 card reader, and the SSR driver's emitter and pull-down |
+| **5V / VCC** | SSR `+` inputs | Both relay inputs' `+` terminals; their `−` terminals go to J1 `−`, which is Q1's collector. Never join J1 `−` to ground: both relays would stay on |
+| **Board link** | J5, 5-pin 90° header pair | Joins the two perfboards. Top to bottom: heater, 1-Wire data, 3.3 V, GND, 5 V |
 
 ### SSR Drive Circuit
 
@@ -96,17 +98,19 @@ Both relay inputs are wired in parallel between the 5 V rail and the collector o
 
 - The 2222 leg order differs between makers: PN2222A is E-B-C from the flat face, ON Semi's P2N2222A is C-B-E. Check the datasheet for the part fitted.
 - No flyback diode: the relay input is an LED behind a current limiter, not a coil.
-- The 5 V rail is the board's VCC pin (USB 5 V). On the planned LiPo it falls to about 3.7 V, leaving about 3.4 V at the relay input: inside the 3-32 V range but with little margin. A separate 5 V or 12 V supply sharing GND would restore the margin without changing the circuit.
+- The 5 V rail is the board's VCC pin, fed from the Mean Well supply through F3 (or, for updates on the bench, from the FireBeetle's own USB-C). On the planned LiPo it falls to about 3.7 V, leaving about 3.4 V at the relay input: inside the 3-32 V range but with little margin. A separate 5 V or 12 V supply sharing GND would restore the margin without changing the circuit.
 
 ### Mains Switching and Protection
 
-Both supply legs (L1, L2) run through one manual 2-pole UL 489 breaker, poles tied, before the relays. The breaker is the overcurrent protection and the off switch. By decision there is no contactor, no fuses, and no independent automatic cutoff: if a relay fails shorted, the firmware latches `UncommandedHeating` and stops requesting heat, but power stays on until someone switches the breaker off. The breaker must be rated for the kiln's current, matched to its supply wiring, and within reach of the kiln.
+Both supply legs (L1, L2) run through one manual 2-pole UL 489 breaker, poles tied, before the relays. The breaker is the overcurrent protection and the off switch. By decision there is no contactor, no fuses in the kiln circuit, and no independent automatic cutoff: if a relay fails shorted, the firmware latches `UncommandedHeating` and stops requesting heat, but power stays on until someone switches the breaker off. The breaker must be rated for the kiln's current, matched to its supply wiring, and within reach of the kiln. The mains wiring diagram is `hardware/mains_wiring.html`. The kiln is an old Paragon with its original coils, rated 21.6 A at 220 V (about 23.6 A and 5.7 kW at 240 V). With the usual 125 % allowance that needs 29.5 A, and 10 AWG copper is normally limited to 30 A, so the breaker must be 30 A; the 40 A one bought is too large for the wire. The supply is a dedicated 50 A subpanel breaker feeding a 50 A RV socket through separate stranded 8 AWG copper wires in conduit (NEMA 14-50, to be confirmed; its neutral is unused and capped in the box), so that breaker does not protect 10 AWG: the cord from the outlet to the box's breaker must be sized for 50 A (6 AWG), with 10 AWG only after the breaker.
+
+**5 V from the kiln's own supply.** A 50 W Mean Well 5 V supply in the metal box is fed at 240 V from both legs after the breaker, through a 2-pole DIN rail holder (10×38 mm) with a 2 A fuse in each leg. Those two must be high-breaking-capacity midget fuses, preferably time-delay (Littelfuse FLM-2 or Bussmann FNM-2, 10 kA); 5×20 mm glass fuses break only about 35 A and must not be used there. On the 5 V side the supply can push about 10 A or more into a short, so a 2 A slow-blow fuse (F3) on the controller board protects the board, and the unfused run to it is 18 AWG. The breaker switches the controller off too. The supply's input range and output voltage are still to be read off its label.
 
 The purchased relay listing identifies the units as CGELE SSR-40DA DC-to-AC solid-state relays. The listing claims a 3-32 VDC control input, 24-480 VAC single-phase output at 50/60 Hz, 40 A maximum load current, 5 mA minimum input current, 25 mA maximum input current, up to 2 mA off-state leakage, and an on-state voltage drop of at most 1.5 V. It recommends thermal compound and a heat sink. These are seller claims and must be verified against the markings and datasheet for the received units.
 
 ## Current API
 
-All state-changing routes currently use HTTP POST. Parameters are accepted as query parameters.
+State-changing routes use HTTP POST, except deleting a profile (DELETE). The profile and profile-run routes are listed in the root README. Parameters are accepted as query parameters.
 
 | Method | Endpoint | Parameters | Current behavior |
 |---|---|---|---|
@@ -116,7 +120,7 @@ All state-changing routes currently use HTTP POST. Parameters are accepted as qu
 | GET | `/api/debug/log` | optional `source=sd`, `files=1`, or `file=log_NNNNNN.txt` | Debug mode only (403 otherwise). The live debug log; `source=sd` the last 8 KB of the current hour's SD file; `files=1` lists the hourly SD files; `file=` downloads one |
 | POST | `/api/debug/sd-bench` | `mode=append\|stream`, `kb` (1-16384), `size` (bytes per write) | Debug mode only (403 otherwise). Writes test data to `/bench/bench.txt` and reports write times (histogram, slowest five), then deletes it. Refused unless the kiln is idle and cool; the loop does nothing else meanwhile |
 | POST | `/api/mode` | `mode=manual` or `automatic` | Selects control mode; automatic mode clears manual enable flags |
-| POST | `/api/target` | `celsius=<number>` | Sets the automatic target temperature |
+| POST | `/api/target` | `value=<number>`, `unit=F\|C` | Sets the automatic target temperature |
 | POST | `/api/coils` | `enabled=0|1`, `power=0..100` | Sets the manual heater request for the single heater output (both SSRs) |
 | POST | `/api/stop` | None | Disables heater SSR and forces outputs off |
 | POST | `/api/faults/clear` | None | Clears latched safety faults; 409 with a reason if the kiln is too hot or sensors are not valid |
@@ -139,9 +143,9 @@ All state-changing routes currently use HTTP POST. Parameters are accepted as qu
 | GET | `/setup` | None | The setup page (Wi-Fi, no-Wi-Fi option, clock and time zone). `/` serves it only until Wi-Fi or offline is chosen |
 | GET | `/clock.js` | None | Browser-side clock helpers shared by both pages: works out the POSIX TZ rule from the browser's IANA time zone |
 | POST | `/api/clock` | `epochMs`, `force=1`, `zone` (IANA), `tz` (POSIX), `setZone=always\|ifUnset` | Sets the clock from a browser (never over internet time; only if unset unless `force=1`) and the time zone (only if none is set unless `setZone=always`). Returns `timeApplied`, `zoneApplied` and `clock` |
-| POST | `/api/espnow/unpair` | None | Forgets the paired Kiln Remote (NVS) and drops any remote-issued manual power |
+| POST | `/api/espnow/unpair` | None | Forgets the paired Kiln Remote (NVS). Manual power it set keeps running |
 
-The API currently has no authentication, CSRF protection, request validation response schema, rate limiting, or persistent kiln settings. Heating requests refused by safety return 409 (`/api/coils`, `/api/profile-run/start`); targets above the safety maximum return 400. Wi-Fi credentials are stored in NVS and are not returned by the API.
+Apart from the firmware pages, the API has no authentication, CSRF protection, request validation response schema, rate limiting, or persistent kiln settings. Heating requests refused by safety return 409 (`/api/coils`, `/api/profile-run/start`); targets above the safety maximum return 400. Wi-Fi credentials are stored in NVS and are not returned by the API.
 
 ## Control Decisions Made
 
@@ -180,11 +184,12 @@ The product specification lists a 3.3-5.5 V supply and a -270 C to +1372 C measu
 
 - [x] Support one thermocouple for testing and two uniquely addressed thermocouples for production.
 - [ ] Measure and record the top/bottom calibration offsets against a common reference.
-- [x] Confirm final GPIO assignments against the physical soldered prototype wiring harness (CT1780 Data: GPIO 14/D6, SD CS: GPIO 13/D7, Phase 1 SSR control: GPIO 25/D2, Phase 2 SSR control: GPIO 26/D3, SPI: GPIO 18, 19, 23). *Changed 2026-12-19: both SSRs on GPIO 25 through one driver; GPIO 26 unused.*
+- [x] Confirm final GPIO assignments: CT1780 data GPIO 14/D6, SD CS GPIO 13/D7, both SSRs GPIO 25/D2, SPI GPIO 18, 19 and 23. GPIO 26 is unused.
 - [x] Establish single-output SSR control: each SSR switches its intended phase/load path, and both are driven from GPIO 25 through one transistor. The mains phases must not be bridged; independent relay control is not possible.
-- [x] Record the seller-stated SSR control range: 3-32 VDC, 5 mA minimum and 25 mA maximum input current. Drive the inputs from 5 V through 2N2222 low-side transistors rather than straight from 3.3 V GPIO (see SSR Drive Circuit); bench-verify about 4.7 V across each input when on.
+- [x] Record the seller-stated SSR control range: 3-32 VDC, 5 mA minimum and 25 mA maximum input current. Drive both inputs from 5 V through one 2N2222 low-side transistor rather than straight from 3.3 V GPIO (see SSR Drive Circuit); bench-verify about 4.7 V across each input when on.
 - [x] Record the seller-stated SSR load type and range: single-phase AC, 24-480 VAC, 50/60 Hz, 40 A maximum. This does not establish a safe continuous kiln load rating.
-- [ ] Build the 2N2222 driver with its base pull-downs and confirm SSR input polarity, and that neither relay pulses while the board resets or boots.
+- [x] Build the 2N2222 driver and dry-fire both relays from GPIO 25: their indicator lights followed manual power from the remote.
+- [ ] Confirm that neither relay pulses while the board resets or boots.
 - [ ] Identify whether each SSR is AC zero-cross or AC random-fire; the listing does not establish this.
 - [ ] Verify the received relay markings, manufacturer datasheet, certifications, creepage/clearance, and suitability for the intended mains voltage.
 - [ ] Select and install a heat sink with thermal compound. Do not rely on the advertised 40 A maximum without thermal calculations and load testing.
@@ -205,7 +210,7 @@ The product specification lists a 3.3-5.5 V supply and a -270 C to +1372 C measu
 | Power at or above 90% for 60 min with less than 10 F rise, while more than 25 F below the regulated target | `HeatingIneffective` (failed climb: element, relay, or wiring failure, or a kiln that cannot reach the target) | Yes | Operator clear |
 | Reset caused by task/interrupt watchdog, panic, brownout, or unknown reason | `AbnormalReset` at boot | Yes | Sensors valid, then operator clear |
 | Loop task stalls for 8 s | Task watchdog resets the chip (GPIOs return to inputs, outputs off); `AbnormalReset` latches on the next boot | — | — |
-| Wi-Fi or ESP-NOW remote lost | Profile and automatic runs continue on local sensing; remote-issued manual power is cut after 5 s | No | — |
+| Wi-Fi or ESP-NOW remote lost | Profile, automatic and manual heating all continue on local sensing; link loss is status only | No | — |
 | Target, hold, or profile segment above the safety maximum | Rejected (web 400/409, ESP-NOW `TargetTooHigh` / `StartFailed`) | No | — |
 
 Startup: outputs always start off and nothing resumes automatically after any reset. Manual heating requires valid sensors, the same as automatic and profile modes. Faults are shown in `/api/status` (`faults`, `faultNames`, `heatingPermitted`, `sensorsHealthy`, `maxTemperatureFahrenheit`), in a Web UI banner with a confirmed Clear button, and in ESP-NOW telemetry (`faultFlags`, `KilnState::Fault`). `ClearFaults` over ESP-NOW and `POST /api/faults/clear` both call the same reset.
@@ -276,12 +281,12 @@ The current iteration deliberately leaves the control UI unauthenticated at the 
 
 Heating profiles are stored on the microSD card as individual JSON files in `/profiles/<id>.json`.
 
-1. [x] Grow the NVS partition by adding a custom `partitions.csv` (raises NVS from 20 KB to 192 KB by reclaiming the unused SPIFFS region, since the project uses neither SPIFFS nor LittleFS) and set `board_build.partitions` in `platformio.ini`. This was an immediate mitigation prior to SD card storage landing.
+1. [x] Flash layout: `min_spiffs.csv` (set in `platformio.ini`), with two 1.9 MB app slots for wireless updates and 20 KB of NVS for settings, Wi-Fi credentials and the remote pairing.
 2. [x] Add a microSD card reader (HW-125 breakout module in SPI mode, wired to `13/D7` CS, `18/SCK`, `19/MISO`, `23/MOSI`; powered from 5V VIN with a 100 µF bulk capacitor across VIN and GND) as the primary heating-profile store, using the Arduino core's bundled `SD`/`SPI` libraries. Store each profile as its own file (e.g. `/profiles/<id>.json`) using the existing `kilnmanager-profile` v1 JSON schema already implemented for profile import/export in `KilnWebServer`.
-3. [x] Introduce `SdCardHeatingProfileRepository` implementing `IHeatingProfileRepository`, and swap it in for `PreferencesHeatingProfileRepository` in `main.cpp`.
+3. [x] `SdCardHeatingProfileRepository` implements `IHeatingProfileRepository` and is the store `main.cpp` uses.
 4. [x] Define and implement a storage-unavailable state: detect missing or unmounted SD card via `begin()` / `checkMounted()` and surface card status & capacity through `/api/status` and the Web UI Settings drawer.
 5. [x] Make profile writes crash-safe against power loss during multi-hour firings: write to a temporary file (`.tmp`) and rename into place atomically, and reject malformed JSON files on load.
-6. [ ] Move Wi-Fi credentials back to a small, default-sized NVS partition once profiles no longer live there, or leave the larger partition in place; either is acceptable since NVS pressure is no longer a concern.
+6. [x] NVS is back to its default size now that profiles live on the card.
 7. [x] Per-firing logs: one CSV per firing in `/firings/firing_NNNNN.csv` (separate from `/logs`, so debug-log retention never deletes them). A log opens when the kiln starts heating or regulating in any mode and stays open through cool-down until the kiln is idle and below 150 F (or idle 24 h). Rows every 10 s plus an immediate row on each mode, profile-state, segment, phase, fault, or fault-clear change. Columns: `elapsed_s,utc,mode,profile_state,segment,phase,setpoint_f,control_f,sensor1_f,sensor2_f,output_pct,pid_p,pid_i,pid_d,faults,event`; `utc` is filled once NTP has set the clock in station mode. Header comments record the start time, mode, profile, and safety maximum. Each row is appended and the file closed, so a power cut loses at most one row. The newest 50 logs are kept.
 8. [x] Persist `DebugLog` output to rotating files on the SD card under `/logs` with configurable history retention (default 48 hours, timestamped entries, and automatic pruning of old log files).
 
@@ -312,21 +317,19 @@ Planned work, in implementation order:
 
 ## Deployment Gate
 
-The kiln controller is not deployment-ready until the CT1780 protocol is implemented, sensor failures force outputs off, the 2-pole breaker is fitted and checked, the SSR drivers are built and verified, SSR behavior is confirmed, and a controlled no-load test passes. The current firmware is suitable for compilation and low-risk interface development only.
+The kiln controller is not deployment-ready until the output is proven to turn off on each sensor failure on real hardware, the 2-pole breaker is fitted and checked, SSR behavior is confirmed, and a controlled no-load test passes. Until then, use the firmware only with the kiln's mains disconnected.
 
 ## Decision Log
 
 | Date | Decision | Reason |
 |---|---|---|
 | 2026-09-09 | Use PlatformIO and board ID `dfrobot_firebeetle2_esp32e` | Board compiles and uploads successfully |
-| 2026-09-09 | Use GPIO 25 and GPIO 26 as provisional coil outputs | Two SSR channels are required; final wiring remains open. *Superseded 2026-09-28: both pins carry one shared command; independent control is not supported.* |
 | 2026-09-09 | Use 2000 ms time-proportional SSR windows | Appropriate starting approach for ordinary AC zero-cross SSRs; hardware type must be confirmed |
 | 2026-09-09 | Keep CT1780 integration behind `IThermocoupleReader` | Allows protocol implementation without coupling hardware transport to control logic |
 | 2026-09-09 | Add a separate blink environment | Proves upload independently without replacing kiln application sources |
 | 2026-09-09 | Use secured device-specific setup AP and station-mode Wi-Fi provisioning | Allows local setup while avoiding an unsecured fixed AP; credentials persist in ESP32 NVS |
 | 2026-09-09 | Keep control UI unauthenticated during development | Selected for the bare-board local-network test; authentication remains a deployment blocker |
 | 2026-09-09 | Validate Wi-Fi provisioning on bare board only | Avoids SSR, heater, and mains risk while networking behavior is tested |
-| 2026-09-11 | Grow the NVS partition from 20 KB to 192 KB via a custom `partitions.csv` | Heating profile blobs exhausted the default NVS partition, causing save failures |
 | 2026-09-11 | Plan a microSD card as the primary heating-profile store, replacing NVS blobs with one JSON file per profile | Removes the profile-count and segment-count caps and enables per-firing history logging that NVS cannot support |
 | 2026-09-11 | Plan a checkpointed active-run record plus an optional PH2.0 Li-ion battery for ride-through, with mandatory operator acknowledgment before resuming after any outage | Preserves in-progress firing state across a power loss without ever allowing coils to re-energize unattended; the battery cannot and must not extend heating through an outage |
 | 2026-09-13 | Specify HW-125 microSD card reader module with 100 µF VIN decoupling capacitor | Uses SPI interface (VSPI: SCK 18, MISO 19, MOSI 23, CS 13) for profile storage and logging, with bulk capacitance buffering flash write current spikes |
@@ -339,9 +342,7 @@ The kiln controller is not deployment-ready until the CT1780 protocol is impleme
 | 2026-09-13 | Update Modal Action & Rebuild Bisque Cone 04 Default Profile | Renamed modal action button to "Run Profile" and rebuilt Bisque Cone 04 into 3 Ramp steps with integrated soak/hold times (220°F with 3h hold, 1000°F quartz inversion, and 1945°F with 10m top hold) |
 | 2026-09-13 | Fix Total Duration Calculation & API Serializer | Added total hold/soak minutes into segment `durationSeconds()` and fixed JSON string quote formatting in `/api/profile` endpoint response |
 | 2026-09-13 | Implement Non-Blocking CT1780 Conversion State Machine & Fault Reasons | Converted CT1780 reader to asynchronous state machine (`broadcast convert -> 750ms timer -> scratchpad process`), eliminating loop delays, and added `ThermocoupleFaultReason` enum to report exact failure reasons via `/api/status` and Web UI |
-| 2026-09-13 | Standardize on Single Main SSR Architecture (GPIO 25) | Heating coils run in parallel across the 240V circuit; independent switching of parallel coils is rejected to prevent severe thermal imbalance, asymmetric load distribution, and coil burnout. Single time-proportional SSR controls the entire element bank synchronously. GPIO 26 is reserved for auxiliary interlocks. *Superseded 2026-09-28 by paired phase SSR outputs.* |
-| 2026-09-28 | Replace single-SSR architecture with paired phase SSR outputs (GPIO 25 and GPIO 26) | Mains phases remain separate; both SSRs receive one shared time-proportional command and cannot be controlled independently. |
-| 2026-12-13 | Harden the ESP-NOW controller service | Received packets are queued from the Wi-Fi task and handled on the loop task; the first remote to pair becomes the persisted master; only the master may send control commands (Stop/E-stop accepted from any sender); unknown profile IDs are rejected instead of starting another profile; the 5 s link-loss cutoff applies only to manual power set by the remote (*superseded 2026-12-18: link loss is status only*); ClearFaults reported `NotSupported` until the fault latch landed later the same day |
+| 2026-12-13 | Harden the ESP-NOW controller service | Received packets are queued from the Wi-Fi task and handled on the loop task; the first remote to pair becomes the persisted master; only the master may send control commands (Stop/E-stop accepted from any sender); unknown profile IDs are rejected instead of starting another profile; losing the remote's link never changes the output |
 | 2026-12-13 | Add `SafetyMonitor`, latched faults, and a loop watchdog | One output gate for all modes; transient sensor errors inhibit without aborting a firing, persistent ones latch; over-temperature, uncommanded-heating, ineffective-heating, and abnormal-reset faults latch until an operator clear; manual heating now requires valid sensors; 8 s task watchdog |
 | 2026-12-13 | Replace bang-bang control with PID and ramp-rate setpoints | Profile ramps previously ran at full power because the controller received the final segment target; the executor now produces a moving setpoint, a filtered anti-windup PID drives the shared SSR duty once per window, the hottest thermocouple is the default control input, and the ineffective-heating safety check ignores high power while holding within 25 F of the target |
 | 2026-12-13 | Guarantee profile holds with a 10 F band | A hold timer starts only once the kiln is within 10 F of the segment target (stall guard after 30 min without progress); the failed-climb safety window was relaxed from 30 to 60 min (under 10 F/h) so a weak-but-working kiln approaching its ceiling is not faulted |
@@ -351,6 +352,8 @@ The kiln controller is not deployment-ready until the CT1780 protocol is impleme
 | 2026-12-19 | Debug mode is a runtime setting per device | Debugging one kiln should not need reflashing it or debugging the others. `DebugMode` is saved in NVS (`debug`/`on`), off by default, and set from the Web UI (`POST /api/debug/mode`) or the paired remote (`RemoteCommand::SetDebugMode`, 0x07; telemetry reports it in `debugMode`). While off, nothing debug-only runs: no live log buffer (its 4 KB is freed), no SD timing, no 2 s temperature line (sensors are logged only when they start or stop failing), and the debug routes answer 403. The code stays in the firmware, about 10 KB of flash. Replaces a separate debug build, tried earlier the same day
 | 2026-12-18 | Add per-firing CSV logs | Needed to tune the PID and safety thresholds on the real kiln; one file per heating session in `/firings`, 10 s rows plus event rows, kept separate from the 48 h debug-log rotation |
 | 2026-12-19 | Drive the SSRs through a 2N2222 transistor; switch mains with a manual 2-pole UL 489 breaker | A 3.3 V GPIO sits close to the relays' 3 V minimum; a low-side NPN driver from 5 V gives about 4.7 V so the relays turn fully on, with a base resistor and a 10 kΩ base pull-down that keeps them off during boot. The breaker replaces the planned contactor, fuses and independent cutoffs: it protects against overcurrent and is the off switch, but nothing removes power automatically if a relay fails shorted |
-| 2026-12-19 | Drive both SSRs from one GPIO and one transistor | Removes any way to switch the relays independently, including a firmware bug or a fault on a second pin. Both relay inputs sit in parallel on Q1 (base resistor 560 Ω for up to 50 mA); `KilnController` takes one `TimeProportionalSsr` on GPIO 25, `setManualCoil(coil, ...)` became `setManualPower(...)`, and `/api/coils` dropped its `coil` field. GPIO 26 is unused. *Supersedes the 2026-09-28 paired-pin outputs* |
+| 2026-12-19 | Drive both SSRs from one GPIO and one transistor | Removes any way to switch the relays independently, including a firmware bug or a fault on a second pin. Both relay inputs sit in parallel on Q1 (base resistor 560 Ω for up to 50 mA); `KilnController` takes one `TimeProportionalSsr` on GPIO 25, `setManualCoil(coil, ...)` became `setManualPower(...)`, and `/api/coils` dropped its `coil` field. GPIO 26 is unused |
 | 2026-12-19 | Keep the radio on when the recovery network starts; report Wi-Fi signal | `WiFi.disconnect(true, …)` with only the station running turned Wi-Fi off, which deinitialises it and ESP-NOW with it, so the remote could not talk to the kiln on the recovery network (`esp now not init`). It now disconnects with the radio left on. Wi-Fi failures on the bench traced to the FireBeetle's antenna sitting over the daughter board's copper; `wifiSignalDbm` in `/api/status`, a Settings row, and logged join failures, drops, and signal on connect make placement problems visible. Keep the antenna end clear of copper and wiring, and of the metal enclosure |
 | 2026-12-19 | Clock and time zone without Wi-Fi | The ESP32 has no battery-backed clock, and a kiln may have no Wi-Fi. `KilnClock`: internet time (SNTP, started on station connect) is the source of truth; otherwise the Web UI sends the loading device's time automatically while the clock is unset (no button), with a banner as fallback. A browser-set time survives restarts but not power cuts. The time zone is a POSIX TZ rule worked out in the browser from its IANA zone (offsets and this year's changes; checked against glibc for all 418 browser zones, wrong only where rules are irregular: Casablanca, El Aaiún, small edges in Gaza and Hebron), saved in NVS (`clock`), applied to SNTP and local timestamps. Firing logs stay in UTC and record `clock=` and `timezone=` in their header. Setup gains a no-Wi-Fi option (own network with the full UI, AP+station so ESP-NOW works); the recovery network also serves the full UI and retries the saved Wi-Fi every 2 minutes without dropping its own network |
+| 2026-12-27 | Power the controller from the Mean Well supply in the metal box | One breaker switches the kiln and the controller. The 5 V cable enters the controller box through a zip-tied hole, and fuse F3 protects the low-voltage side |
+| 2026-12-27 | Split the controller circuit over two 50 × 70 mm perfboards joined by J5 | One board was too tight for the fuse holder, terminals and wiring. The left board carries the FireBeetle and microSD connector, the right one power, the relay driver and the thermocouple connectors |
