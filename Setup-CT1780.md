@@ -1,6 +1,6 @@
-# CT1780 Setup Plan
+# CT1780 Setup
 
-This plan covers the DFRobot Gravity: CT1780 (SEN0656) 1-Wire K-type thermocouple amplifier used by KilnManager.
+This guide covers the DFRobot Gravity: CT1780 (SEN0656) 1-Wire K-type thermocouple amplifier used by KilnManager.
 
 ## Confirmed protocol
 
@@ -21,7 +21,7 @@ The product specification lists a 3.3-5.5 V supply, -270 C to +1372 C measuremen
 - Added OneWire library version 2.3.8 to `platformio.ini`.
 - Added ROM discovery and CT1780 family filtering.
 - Added ROM and scratchpad CRC validation.
-- Added conversion, 750 ms wait, scratchpad read, signed temperature decoding, and product-range validation.
+- Added non-blocking conversion (750 ms), scratchpad read, signed temperature decoding, and product-range validation.
 - Added DIP address extraction and duplicate-address rejection.
 - Added requested-device-count validation during initialization.
 - Added per-sensor Fahrenheit calibration offsets for top/bottom installation differences.
@@ -32,11 +32,11 @@ The product specification lists a 3.3-5.5 V supply, -270 C to +1372 C measuremen
 
 Before connecting kiln power:
 
-- Connect CT1780 VCC to a confirmed 3.3 V or 5 V supply within the product range.
+- Connect CT1780 VCC to the FireBeetle's 3.3 V, so the data line stays within the ESP32's input limits.
 - Connect CT1780 GND to FireBeetle GND.
-- Connect the 1-Wire data line to GPIO 4, or update the constant in `src/main.cpp`.
-- Confirm the data line has an external pull-up appropriate for the selected bus voltage. Do not rely on the ESP32 internal pull-up until this is verified electrically.
-- Keep the data signal within the ESP32 input-voltage limits.
+- Connect the 1-Wire data line to GPIO 14 (`14/D6`).
+- Fit one external 4.7 kΩ pull-up from data to 3.3 V for the whole bus (R3). Do not rely on the ESP32's internal pull-up.
+- In the controller box, each module plugs into J2a, J2b or J2c; see [the board wiring](hardware/enclosures/controller_wiring.html).
 - Use a common ground and keep thermocouple wiring away from SSR and mains wiring.
 - Set a unique DIP address on every module. The current firmware rejects duplicate addresses.
 - Confirm the amplifier board, not only the probe tip, remains within its specified -40 C to +125 C operating range.
@@ -51,26 +51,26 @@ Before connecting kiln power:
 6. Compare the reading with a known reference at ambient temperature.
 7. Disconnect the sensor and confirm the sample becomes invalid and automatic outputs remain off.
 8. Reconnect the sensor and confirm valid readings recover.
-9. Add the production second module one at a time, using unique DIP addresses, set `kThermocoupleCount` to `2`, and verify each ROM/configuration address pair.
+9. Add further modules one at a time, each with its own DIP address, raise `kThermocoupleCount` to match, and verify each ROM/configuration address pair.
 10. Calibrate both installed sensors against a common reference, then enter the measured Fahrenheit corrections at their CT1780 DIP-address indexes in `kThermocoupleOffsetsFahrenheit` before relying on top/bottom comparisons.
 11. Test the low and high application limits without kiln power before enabling automatic control.
 
 ## Known limitations and remaining gaps
 
-- Each read is synchronous and blocks for up to 750 ms. This is acceptable for initial one-sensor bring-up but should be replaced with a non-blocking conversion state machine before multi-sensor or responsive web operation.
-- The controller uses the hottest valid calibrated sensor for heating decisions. This is intentionally conservative, but it does not detect a failed sensor that reports a plausible temperature; independent over-temperature protection remains required.
+- The box holds three modules, but the firing log and the remote's telemetry carry only two sensors.
+- The controller uses the hottest valid calibrated sensor for heating decisions. This is intentionally conservative, but it does not detect a failed sensor that reports a plausible temperature, and there is no independent over-temperature cutoff.
 - The existing controller exposes a maximum of four sample slots even though the CT1780 bus supports up to 16 modules.
-- `TemperatureSample` reports validity but not the failure reason. A later safety pass should expose initialization, CRC, disconnect, and range faults explicitly.
-- The vendor materials do not specify a definitive pull-up resistor value, maximum cable length, or a full electrical timing budget. These must be measured or confirmed before a permanent installation.
-- Software is not an independent over-temperature cutoff. The kiln still requires independent thermal protection, emergency stop, contactor, fusing, and tested SSR behavior.
+- `/api/status` gives the reason for each failed reading (`ThermocoupleFaultReason`).
+- The vendor materials do not specify a pull-up value (4.7 kΩ works on the bench), maximum cable length, or a full electrical timing budget. These must be measured or confirmed before a permanent installation.
+- Software is not an independent over-temperature cutoff. If a relay sticks on, only the manual 2-pole breaker removes power, so stay within reach of it while firing.
 
 ## Acceptance criteria
 
-- [ ] One CT1780 is discovered with ROM CRC and family code validated.
-- [ ] A stable ambient reading is returned with 0.25 C quantization.
+- [x] One CT1780 is discovered with ROM CRC and family code validated.
+- [x] A stable ambient reading is returned with 0.25 C quantization.
 - [ ] Invalid scratchpad CRC produces an invalid sample.
 - [ ] Sensor disconnect produces an invalid sample and outputs remain off.
 - [ ] A duplicate DIP address prevents successful initialization.
 - [ ] Two or more uniquely addressed modules can be discovered and read.
 - [ ] Wiring, pull-up, cable length, and ESP32 logic levels are verified on the actual installation.
-- [ ] Independent kiln safety devices are installed and tested before applying heat.
+- [ ] The 2-pole breaker is installed and tested before applying heat.
